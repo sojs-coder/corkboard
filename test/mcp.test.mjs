@@ -18,6 +18,7 @@ const PASSWORD = rand(16);
 const ALLOWED_ORIGIN = "https://allowed.example";
 
 // Synthetic board. Strings: a cycle 1-2-3-1, a5-1, chain 2-4-6-7 (2-4 stored reversed).
+// A separate dense cluster: hub d0 tied to d1..d5, two parallel strings d0-d1, and d1-d2.
 const T = "2026-01-01T00:00:00.000Z";
 const item = (id, kind, text, extra = {}) => ({ id, kind, x: 0, y: 0, w: 190, h: 180, text, updatedAt: T, ...extra });
 const FIXTURE = {
@@ -29,6 +30,7 @@ const FIXTURE = {
     item("syn-a5", "file", "Budget draft", { x: 300, y: 300, w: 210, h: 150, fileId: "synfile01", fileName: "budget-sheet.pdf", mime: "application/pdf" }),
     item("syn-a6", "note", "Sound effects list", { x: 600, y: 300 }),
     item("syn-a7", "note", "Release checklist", { x: 900, y: 300 }),
+    ...[0, 1, 2, 3, 4, 5].map((n) => item(`syn-d${n}`, "note", `Dense spoke ${n}`, { x: n * 250, y: 1200 })),
   ],
   links: [
     { id: "syn-l12", from: "syn-a1", to: "syn-a2" },
@@ -38,6 +40,13 @@ const FIXTURE = {
     { id: "syn-l42", from: "syn-a4", to: "syn-a2" },
     { id: "syn-l46", from: "syn-a4", to: "syn-a6" },
     { id: "syn-l67", from: "syn-a6", to: "syn-a7" },
+    { id: "syn-p01a", from: "syn-d0", to: "syn-d1" },
+    { id: "syn-p01b", from: "syn-d1", to: "syn-d0" }, // parallel, stored reversed
+    { id: "syn-p02", from: "syn-d0", to: "syn-d2" },
+    { id: "syn-p03", from: "syn-d0", to: "syn-d3" },
+    { id: "syn-p04", from: "syn-d4", to: "syn-d0" },
+    { id: "syn-p05", from: "syn-d0", to: "syn-d5" },
+    { id: "syn-p12", from: "syn-d1", to: "syn-d2" },
   ],
 };
 const SHORT_KEY = rand(12);
@@ -224,6 +233,20 @@ test("search and get: bounded, exact text, no file contents", async () => {
   const client = await connect(prod);
   let r = await call(client, "search_items", { query: "arcade" });
   assert.equal(r.data.total, 1);
+  // Leading/trailing whitespace is ignored.
+  r = await call(client, "search_items", { query: "  \tarcade \n" });
+  assert.deepEqual([r.isError, r.data.total, r.data.query], [undefined, 1, "arcade"]);
+  r = await call(client, "search_items", { query: " boss  fights " });
+  assert.deepEqual(r.data.items.map((i) => i.id), ["syn-a4"]);
+  // Whitespace-only queries are rejected by validation, not reported as a storage error.
+  for (const query of [" ", "\t\n  ", ""]) {
+    r = await client.callTool({ name: "search_items", arguments: { query } }).catch((e) => ({ isError: true, thrown: String(e) }));
+    assert.equal(r.isError, true, JSON.stringify(query));
+    const msg = r.thrown ?? r.content?.map((c) => c.text).join(" ") ?? "";
+    assert.doesNotMatch(msg, /could not be read or saved/, "not a storage error");
+    assert.match(msg, /non-space character/);
+  }
+  r = await call(client, "search_items", { query: "arcade" });
   assert.equal(r.data.items[0].id, "syn-a1");
   assert.deepEqual(r.data.items[0].matchedFields, ["title"]);
   r = await call(client, "search_items", { query: "budget-sheet" });
@@ -262,28 +285,87 @@ test("connections: 1/2/3 hops, cycle, truncation, undirected", async () => {
   let r = await call(client, "get_connections", { id: "syn-a1", max_hops: 1 });
   assert.deepEqual(hops(r.data), { "syn-a1": 0, "syn-a2": 1, "syn-a3": 1, "syn-a5": 1 });
   assert.deepEqual(r.data.edges.map((e) => e.id).sort(), ["syn-l12", "syn-l23", "syn-l31", "syn-l51"]);
-  assert.equal(r.data.truncated, true);
+  assert.equal(r.data.itemsTruncated, true);
   assert.equal(r.data.moreBeyondHopLimit, true);
+  assert.deepEqual([r.data.edgesTotal, r.data.edgesReturned, r.data.edgesTruncated], [4, 4, false]);
 
   r = await call(client, "get_connections", { id: "syn-a1", max_hops: 2 });
   assert.equal(hops(r.data)["syn-a4"], 2, "reached through a reversed string");
-  assert.equal(r.data.truncated, true);
+  assert.equal(r.data.itemsTruncated, true);
 
   r = await call(client, "get_connections", { id: "syn-a1", max_hops: 3 });
   assert.equal(hops(r.data)["syn-a6"], 3);
   assert.equal(hops(r.data)["syn-a7"], undefined);
-  assert.equal(r.data.truncated, true);
+  assert.equal(r.data.itemsTruncated, true);
   assert.equal(r.data.edgesToOmittedItems, 1);
 
   r = await call(client, "get_connections", { id: "syn-a7", max_hops: 6 });
   assert.equal(r.data.items.length, 7);
-  assert.equal(r.data.truncated, false);
+  assert.equal(r.data.itemsTruncated, false);
+  assert.equal(r.data.edgesTruncated, false);
   assert.equal(hops(r.data)["syn-a1"], 4, "shortest path through the cycle");
   assert.equal(r.data.edges.length, 7);
 
   r = await call(client, "get_connections", { id: "syn-a1", max_hops: 3, max_items: 3 });
   assert.equal(r.data.items.length, 3);
   assert.equal(r.data.truncatedByItemLimit, true);
+  await client.close();
+});
+
+test("bounds: dense hub with parallel strings caps edges and direct strings stably", async () => {
+  const client = await connect(prod);
+  const hops = (d) => Object.fromEntries(d.items.map((i) => [i.id, i.hops]));
+  const spokes = { "syn-d0": 0, "syn-d1": 1, "syn-d2": 1, "syn-d3": 1, "syn-d4": 1, "syn-d5": 1 };
+
+  // Defaults: every string, parallel ones included.
+  let r = await call(client, "get_connections", { id: "syn-d0", max_hops: 2 });
+  assert.deepEqual(hops(r.data), spokes);
+  assert.deepEqual([r.data.edgesTotal, r.data.edgesReturned, r.data.edgesTruncated], [7, 7, false]);
+  assert.deepEqual([r.data.itemsTruncated, r.data.edgesToOmittedItems], [false, 0]);
+  assert.ok(r.data.edges.some((e) => e.id === "syn-p01a") && r.data.edges.some((e) => e.id === "syn-p01b"));
+
+  // Edge cap: items and hop counts unchanged, only edges cut, nearest first, stable.
+  r = await call(client, "get_connections", { id: "syn-d0", max_hops: 2, max_edges: 6 });
+  assert.deepEqual(hops(r.data), spokes, "edge cap drops no items");
+  assert.deepEqual([r.data.edgesTotal, r.data.edgesReturned, r.data.edgesTruncated], [7, 6, true]);
+  assert.equal(r.data.itemsTruncated, false, "edge truncation is not item truncation");
+  assert.deepEqual(
+    r.data.edges.map((e) => e.id),
+    ["syn-p01a", "syn-p01b", "syn-p02", "syn-p03", "syn-p04", "syn-p05"],
+    "hub strings before the spoke-to-spoke string",
+  );
+  const again = await call(client, "get_connections", { id: "syn-d0", max_hops: 2, max_edges: 2 });
+  assert.deepEqual(again.data.edges.map((e) => e.id), ["syn-p01a", "syn-p01b"]);
+  assert.match(again.content[0].text, /2 of 7 strings/);
+
+  // Item cap and edge cap together are reported separately.
+  r = await call(client, "get_connections", { id: "syn-d0", max_items: 3, max_edges: 1 });
+  assert.deepEqual(
+    [r.data.itemsReturned, r.data.truncatedByItemLimit, r.data.edgesReturned, r.data.edgesTruncated],
+    [3, true, 1, true],
+  );
+  assert.ok(r.data.edges.every((e) => hops(r.data)[e.a] !== undefined && hops(r.data)[e.b] !== undefined));
+
+  // Direct strings on get_item.
+  r = await call(client, "get_item", { id: "syn-d0" });
+  assert.deepEqual([r.data.stringsTotal, r.data.stringsReturned, r.data.stringsTruncated], [6, 6, false]);
+  r = await call(client, "get_item", { id: "syn-d0", max_strings: 3 });
+  assert.deepEqual([r.data.stringsTotal, r.data.stringsReturned, r.data.stringsTruncated], [6, 3, true]);
+  assert.deepEqual(r.data.strings.map((s) => [s.stringId, s.otherId]), [
+    ["syn-p01a", "syn-d1"],
+    ["syn-p01b", "syn-d1"],
+    ["syn-p02", "syn-d2"],
+  ]);
+
+  for (const [name, args] of [
+    ["get_connections", { id: "syn-d0", max_edges: 0 }],
+    ["get_connections", { id: "syn-d0", max_edges: 501 }],
+    ["get_item", { id: "syn-d0", max_strings: 0 }],
+    ["get_item", { id: "syn-d0", max_strings: 201 }],
+  ]) {
+    r = await client.callTool({ name, arguments: args }).catch(() => ({ isError: true }));
+    assert.equal(r.isError, true, `${name} ${JSON.stringify(args)}`);
+  }
   await client.close();
 });
 

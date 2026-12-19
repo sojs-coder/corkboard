@@ -11,6 +11,8 @@ import { MAX_TEXT } from "../validate";
 export const SEARCH_MAX = 50;
 export const GRAPH_MAX_HOPS = 6;
 export const GRAPH_MAX_ITEMS = 200;
+export const GRAPH_MAX_EDGES = 500;
+export const ITEM_MAX_STRINGS = 200;
 const SNIPPET = 160;
 
 /** The app's own split: a card's first line is its title, the rest its body. */
@@ -72,6 +74,7 @@ export function search(
   opts: { kinds?: Item["kind"][]; limit: number },
 ): { total: number; hits: SearchHit[] } {
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return { total: 0, hits: [] };
   const degree = new Map<string, number>();
   for (const l of board.links) {
     degree.set(l.from, (degree.get(l.from) ?? 0) + 1);
@@ -109,13 +112,19 @@ export function search(
   return { total: scored.length, hits: scored.slice(0, opts.limit).map((s) => s.hit) };
 }
 
-/** Everything stored about one item, text exactly as saved. No file contents. */
-export function describe(board: Board, id: string) {
+/**
+ * Everything stored about one item, text exactly as saved. No file contents.
+ * Lists at most `maxStrings` of its strings, ordered by string id.
+ */
+export function describe(board: Board, id: string, maxStrings: number) {
   const item = board.items.find((i) => i.id === id);
   if (!item) return null;
   const byId = new Map(board.items.map((i) => [i.id, i]));
-  const strings = board.links
+  const direct = board.links
     .filter((l) => l.from === id || l.to === id)
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const strings = direct
+    .slice(0, maxStrings)
     .map((l) => {
       const other = l.from === id ? l.to : l.from;
       const o = byId.get(other);
@@ -134,6 +143,9 @@ export function describe(board: Board, id: string) {
     pin: item.pin,
     position: { x: item.x, y: item.y, w: item.w, h: item.h },
     updatedAt: item.updatedAt,
+    stringsTotal: direct.length,
+    stringsReturned: strings.length,
+    stringsTruncated: direct.length > strings.length,
     strings,
   };
 }
@@ -142,8 +154,10 @@ export function describe(board: Board, id: string) {
  * Breadth-first walk over red strings, treating them as undirected. Every
  * item is visited once, so cycles are safe, and `hops` is the shortest
  * number of strings from the start. Stops at `maxHops` or `maxItems`.
+ * Edges between returned items (parallel strings each count) are capped at
+ * `maxEdges`, nearest to the start first; that cap never drops items.
  */
-export function neighborhood(board: Board, startId: string, maxHops: number, maxItems: number) {
+export function neighborhood(board: Board, startId: string, maxHops: number, maxItems: number, maxEdges: number) {
   const byId = new Map(board.items.map((i) => [i.id, i]));
   const start = byId.get(startId);
   if (!start) return null;
@@ -202,16 +216,31 @@ export function neighborhood(board: Board, startId: string, maxHops: number, max
     if (inA && inB) edges.push({ id: l.id, a: l.from, b: l.to, color: l.color });
     else if (inA || inB) edgesToOmitted++;
   }
-  edges.sort((x, y) => x.id.localeCompare(y.id));
+  const near = (e: { a: string; b: string }) => {
+    const ha = hops.get(e.a)!;
+    const hb = hops.get(e.b)!;
+    return [Math.min(ha, hb), Math.max(ha, hb)];
+  };
+  edges.sort((x, y) => {
+    const [x1, x2] = near(x);
+    const [y1, y2] = near(y);
+    return x1 - y1 || x2 - y2 || x.id.localeCompare(y.id);
+  });
+  const shown = edges.slice(0, maxEdges);
   return {
     start: startId,
     maxHops,
     maxItems,
+    maxEdges,
     items,
-    edges,
-    truncated: truncatedByItems || moreBeyondHops,
+    edges: shown,
+    itemsReturned: items.length,
+    itemsTruncated: truncatedByItems || moreBeyondHops,
     truncatedByItemLimit: truncatedByItems,
     moreBeyondHopLimit: moreBeyondHops,
+    edgesTotal: edges.length,
+    edgesReturned: shown.length,
+    edgesTruncated: edges.length > shown.length,
     edgesToOmittedItems: edgesToOmitted,
   };
 }

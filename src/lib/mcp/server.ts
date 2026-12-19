@@ -8,8 +8,10 @@ import {
   composeText,
   describe,
   findString,
+  GRAPH_MAX_EDGES,
   GRAPH_MAX_HOPS,
   GRAPH_MAX_ITEMS,
+  ITEM_MAX_STRINGS,
   neighborhood,
   placeNew,
   search,
@@ -75,7 +77,12 @@ export function createBoardServer(): McpServer {
         "contains every word of the query (case-insensitive). Returns at most `limit` matches with stable ids, " +
         `a short snippet and how many strings each has, plus the total match count. ${DATA_NOTICE}`,
       inputSchema: z.object({
-        query: z.string().min(1).max(200).describe("Words to look for"),
+        query: z
+          .string()
+          .trim()
+          .min(1, "query must contain at least one non-space character")
+          .max(200)
+          .describe("Words to look for; leading and trailing spaces are ignored"),
         kinds: z.array(z.enum(["note", "card", "photo", "file"])).max(4).optional().describe("Only these kinds"),
         limit: z.number().int().min(1).max(SEARCH_MAX).default(20).describe(`1-${SEARCH_MAX}, default 20`),
       }),
@@ -102,15 +109,25 @@ export function createBoardServer(): McpServer {
       title: "Read one item",
       description:
         "Everything stored about one item by its id: the full text exactly as saved (for a card, also split " +
-        "into title = first line and body = the rest), color, position, and the strings tied to it. For photos " +
+        "into title = first line and body = the rest), color, position, and up to `max_strings` of the strings " +
+        "tied to it, ordered by string id, with stringsTotal/stringsReturned/stringsTruncated. For photos " +
         `and files, only the file name and type; file contents are never downloaded and links are not opened. ${DATA_NOTICE}`,
-      inputSchema: z.object({ id: ID }),
+      inputSchema: z.object({
+        id: ID,
+        max_strings: z
+          .number()
+          .int()
+          .min(1)
+          .max(ITEM_MAX_STRINGS)
+          .default(50)
+          .describe(`Most directly tied strings to list. 1-${ITEM_MAX_STRINGS}, default 50`),
+      }),
       annotations: { title: "Read one item", ...READ },
     },
-    ({ id }) =>
+    ({ id, max_strings }) =>
       guarded(async () => {
         const board = await (await getStore()).getBoard();
-        const item = describe(board, id);
+        const item = describe(board, id, max_strings);
         if (!item) return fail(`No item with id ${id}.`);
         return ok(`Item ${id}. ${DATA_NOTICE}`, item);
       }),
@@ -122,9 +139,10 @@ export function createBoardServer(): McpServer {
       title: "Follow the red string",
       description:
         "The items tied to a starting item by red string, up to `max_hops` strings away. Strings have no " +
-        "direction. Each item comes with its shortest hop count; edges list every string between returned " +
-        "items (including ones that close a loop). `truncated` says whether more items lie past the hop or " +
-        `item limit. ${DATA_NOTICE}`,
+        "direction. Each item comes with its shortest hop count. Edges are strings between returned items " +
+        "(including loops and parallel strings), nearest the start first, at most `max_edges`. " +
+        "itemsTruncated says more items lie past the hop or item limit; edgesTruncated (with edgesTotal and " +
+        `edgesReturned) says only that some strings between returned items were left out. ${DATA_NOTICE}`,
       inputSchema: z.object({
         id: ID.describe("Starting item id"),
         max_hops: z.number().int().min(1).max(GRAPH_MAX_HOPS).default(2).describe(`1-${GRAPH_MAX_HOPS}, default 2`),
@@ -135,17 +153,25 @@ export function createBoardServer(): McpServer {
           .max(GRAPH_MAX_ITEMS)
           .default(50)
           .describe(`Most items to return, start included. 1-${GRAPH_MAX_ITEMS}, default 50`),
+        max_edges: z
+          .number()
+          .int()
+          .min(1)
+          .max(GRAPH_MAX_EDGES)
+          .default(200)
+          .describe(`Most strings to return. 1-${GRAPH_MAX_EDGES}, default 200`),
       }),
       annotations: { title: "Follow the red string", ...READ },
     },
-    ({ id, max_hops, max_items }) =>
+    ({ id, max_hops, max_items, max_edges }) =>
       guarded(async () => {
         const board = await (await getStore()).getBoard();
-        const graph = neighborhood(board, id, max_hops, max_items);
+        const graph = neighborhood(board, id, max_hops, max_items, max_edges);
         if (!graph) return fail(`No item with id ${id}.`);
         return ok(
-          `${graph.items.length} items and ${graph.edges.length} strings within ${max_hops} hops` +
-            `${graph.truncated ? " (more beyond the limits)" : ""}. ${DATA_NOTICE}`,
+          `${graph.itemsReturned} items` +
+            `${graph.itemsTruncated ? " (more items beyond the limits)" : ""} and ` +
+            `${graph.edgesReturned} of ${graph.edgesTotal} strings between them within ${max_hops} hops. ${DATA_NOTICE}`,
           graph,
         );
       }),

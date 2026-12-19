@@ -130,9 +130,9 @@ import, or open links.
 
 | Tool | |
 | --- | --- |
-| `search_items` | Find items by title, body, label or file name. Up to 50 results, with total count. Read-only. |
-| `get_item` | One item's full stored text, card title/body, file name and type (never contents), and its strings. Read-only. |
-| `get_connections` | Items tied by string within N hops (1–6, up to 200 items), with shortest hop counts, edges and truncation flags. Read-only. |
+| `search_items` | Find items by title, body, label or file name. Spaces around the query are ignored; a blank query is refused. Up to 50 results, with total count. Read-only. |
+| `get_item` | One item's full stored text, card title/body, file name and type (never contents), and up to `max_strings` (1–200, default 50) of its strings, with `stringsTotal` and `stringsTruncated`. Read-only. |
+| `get_connections` | Items tied by string within N hops (1–6, up to 200 items) with shortest hop counts, and up to `max_edges` strings between them (1–500, default 200; parallel strings each count), nearest first. `itemsTruncated` and `edgesTruncated` are reported separately, with totals. Read-only. |
 | `pin_item` | Add a note or card; returns its id. Placed beside `near_id` or right of everything, at the app's default size. |
 | `tie_string` | Tie two different items. If they're already tied either way round, returns that string and changes nothing. |
 
