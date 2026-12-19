@@ -6,9 +6,10 @@
 //   TEST_PG_ADMIN_URL=postgres://postgres@127.0.0.1:5432/postgres node test/accounts-browser.mjs
 //
 // It shows the risk the cutover docs describe (a pre-cutover download is
-// still answered from the browser cache after the cutover), then checks that
-// signing in clears it, that account downloads are never cached, and that a
-// second account on the same browser can't open the first account's files.
+// still answered from the browser cache after the cutover, which now runs at
+// start-up), then checks that signing in clears it, that board downloads are
+// never cached, and that a second account, signed up on the same browser,
+// can't open the first account's files.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -64,7 +65,11 @@ async function start(env) {
   throw new Error("server did not start");
 }
 async function stop(child) {
-  process.kill(-child.pid, "SIGTERM");
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    child.kill(); // no process groups on Windows
+  }
   for (let i = 0; i < 80; i++) {
     try {
       await fetch(`${base}/api/health`);
@@ -81,8 +86,8 @@ await admin.query(`create database ${DB}`);
 const browser = await chromium.launch();
 let server;
 try {
-  // 1. Shared board (mode off) with a photo; the browser views it.
-  server = await start({ AUTH_PASSWORD: PASSWORD, API_KEY });
+  // 1. Shared board (accounts forced off) with a photo; the browser views it.
+  server = await start({ ACCOUNTS_MODE: "off", AUTH_PASSWORD: PASSWORD, API_KEY });
   const fd = new FormData();
   fd.append("file", new Blob([PHOTO], { type: "image/png" }), "synthetic.png");
   const fileId = (await (await fetch(`${base}/api/files`, { method: "POST", headers: { Authorization: `Bearer ${API_KEY}` }, body: fd })).json()).id;
@@ -110,13 +115,14 @@ try {
   assert.equal(v1.cc, "private, max-age=31536000, immutable");
   await stop(server);
 
-  // 2. Cutover, then accounts mode on the same origin.
-  const cut = spawnSync(process.execPath, ["scripts/accounts.mjs", "migrate", "--apply"], {
-    env: { PATH: process.env.PATH, DATABASE_URL: dbUrl, OWNER_EMAIL: OWNER, AUTH_PASSWORD: PASSWORD },
+  // 2. Restart on the same origin with OWNER_EMAIL set: accounts turn on and
+  // the old board moves to the owner at start-up.
+  server = await start({ AUTH_PASSWORD: PASSWORD, OWNER_EMAIL: OWNER });
+  const status = spawnSync(process.execPath, ["scripts/accounts.mjs", "status"], {
+    env: { PATH: process.env.PATH, DATABASE_URL: dbUrl, OWNER_EMAIL: OWNER },
     encoding: "utf8",
   });
-  assert.equal(cut.status, 0, cut.stdout);
-  server = await start({ ACCOUNTS_MODE: "on" });
+  assert.match(status.stdout, /complete \(legacy tables frozen\)/, status.stdout);
   assert.equal((await fetch(`${base}/api/files/${fileId}`)).status, 404, "server refuses the old path");
 
   // 3. The documented risk: before anyone signs in, the old URL is still answered from cache.
@@ -131,43 +137,42 @@ try {
   await page.waitForURL(`${base}/`);
   const after = await get(`/api/files/${fileId}`);
   assert.equal(after.status, 404, "cache cleared at sign-in; old path refused");
+  // The old board is the owner's default board.
+  const ownerBoard = await page.evaluate(async () => (await (await fetch("/api/boards")).json())[0].id);
+  await page.goto(`${base}/b/${ownerBoard}`);
   const img = await page.getAttribute("img", "src");
-  assert.equal(img, `/api/v2/files/${fileId}`);
+  assert.equal(img, `/api/v2/boards/${ownerBoard}/files/${fileId}`);
   const own = await get(img);
   assert.equal(own.status, 200);
   assert.equal(own.cc, "no-store");
   assert.equal(own.len, PHOTO.length);
 
-  // 5. Invite a second account and use it on the same browser after signing out.
-  const link = await page.evaluate(async () => {
-    const r = await fetch("/api/account/invites", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
-    return (await r.json()).path;
-  });
+  // 5. Sign out, then sign up a second account (sign-up is open) on the same browser.
   await page.evaluate(() => fetch("/api/logout", { method: "POST" }));
   const out = await get(img);
-  assert.equal(out.status, 401, "signed out: account download not served from cache");
-  await page.goto(`${base}${link}`);
+  assert.equal(out.status, 401, "signed out: board download not served from cache");
+  await page.goto(`${base}/signup`);
   await page.fill("input[type=email]", BOB);
   await page.fill("input[type=password]", BOB_PW);
   await page.click("button[type=submit]");
   await page.waitForURL(`${base}/`);
-  for (const path of [img, `/api/files/${fileId}`]) {
+  for (const path of [img, `/api/v2/files/${fileId}`, `/api/files/${fileId}`]) {
     const r = await get(path);
     assert.equal(r.status, 404, `second account on the same browser: ${path}`);
   }
-  // Same id in the second account (written directly, as ids are server-made): it gets its own bytes only.
+  // Same id on the second account's board (written directly, as ids are
+  // server-made): it gets its own bytes only, uncached.
+  const bobBoard = await page.evaluate(async () => (await (await fetch("/api/boards")).json())[0].id);
   const bobBytes = randomBytes(700);
   const c = new pg.Client({ connectionString: dbUrl });
   await c.connect();
-  await c.query(
-    "insert into cb_files (account_id, id, name, mime, size, data) select id, $1, 'same.png', 'image/png', $2, $3 from cb_accounts where email_norm = $4",
-    [fileId, bobBytes.length, bobBytes, BOB],
-  );
+  await c.query("insert into cb_files (board_id, id, name, mime, size, data) values ($1, $2, 'same.png', 'image/png', $3, $4)", [bobBoard, fileId, bobBytes.length, bobBytes]);
   await c.end();
-  const mine = await get(img);
+  const mine = await get(`/api/v2/boards/${bobBoard}/files/${fileId}`);
   assert.equal(mine.status, 200);
   assert.equal(mine.len, bobBytes.length, "second account sees its own file under the same id");
   assert.equal(mine.cc, "no-store");
+  assert.equal((await get(img)).status, 404, "and still not the owner's");
   console.log("browser check passed");
 } finally {
   await browser.close();

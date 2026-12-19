@@ -5,9 +5,6 @@ export const SESSION_DAYS = 30;
 export const MIN_PASSWORD = 10;
 export const MAX_PASSWORD_INPUT = MAX_LOGIN_PASSWORD;
 export const MAX_TOKENS = 20;
-export const MAX_OPEN_INVITES = 20;
-export const INVITE_DEFAULT_HOURS = 72;
-export const INVITE_MAX_HOURS = 24 * 14;
 
 export interface Account {
   id: string;
@@ -151,126 +148,36 @@ export async function tokenAccount(token: string): Promise<{ accountId: string; 
   return row ? { accountId: row.account_id, tokenId: row.id } : null;
 }
 
-// ---- invites and sign-up ----
+// ---- sign-up ----
 
-export interface InviteInfo {
-  id: string;
-  createdAt: string;
-  expiresAt: string;
-  status: "open" | "used" | "expired" | "revoked";
-}
-
-export async function listInvites(ownerId: string): Promise<InviteInfo[]> {
-  const r = await pool().query<{ id: string; created_at: Date; expires_at: Date; used_at: Date | null; revoked_at: Date | null; expired: boolean }>(
-    `select id, created_at, expires_at, used_at, revoked_at, expires_at <= now() as expired
-     from cb_invites where created_by = $1 order by created_at desc limit 100`,
-    [ownerId],
-  );
-  return r.rows.map((i) => ({
-    id: i.id,
-    createdAt: i.created_at.toISOString(),
-    expiresAt: i.expires_at.toISOString(),
-    status: i.used_at ? "used" : i.revoked_at ? "revoked" : i.expired ? "expired" : "open",
-  }));
-}
-
-/** Owner only (checked against the database, not the caller's word). */
-export async function createInvite(ownerId: string, hours: number): Promise<{ token: string; info: InviteInfo } | "forbidden" | "limit"> {
-  const token = newSecret("invite");
-  const client = await pool().connect();
-  try {
-    await client.query("begin");
-    const owner = await client.query("select 1 from cb_accounts where id = $1 and is_owner for update", [ownerId]);
-    if (!owner.rowCount) {
-      await client.query("rollback");
-      return "forbidden";
-    }
-    const open = (
-      await client.query(
-        "select count(*)::int n from cb_invites where created_by = $1 and used_at is null and revoked_at is null and expires_at > now()",
-        [ownerId],
-      )
-    ).rows[0].n;
-    if (open >= MAX_OPEN_INVITES) {
-      await client.query("rollback");
-      return "limit";
-    }
-    const r = await client.query<{ id: string; created_at: Date; expires_at: Date }>(
-      `insert into cb_invites (id, token_hash, created_by, expires_at) values ($1, $2, $3, now() + make_interval(hours => $4))
-       returning id, created_at, expires_at`,
-      [newId(), hashSecret(token), ownerId, hours],
-    );
-    await client.query("commit");
-    const i = r.rows[0];
-    return { token, info: { id: i.id, createdAt: i.created_at.toISOString(), expiresAt: i.expires_at.toISOString(), status: "open" } };
-  } catch (err) {
-    await client.query("rollback").catch(() => {});
-    throw err;
-  } finally {
-    client.release();
-  }
-}
-
-export async function revokeInvite(ownerId: string, id: string): Promise<boolean> {
-  const r = await pool().query(
-    `update cb_invites set revoked_at = now()
-     where id = $1 and created_by = $2 and used_at is null and revoked_at is null
-       and exists (select 1 from cb_accounts where id = $2 and is_owner)`,
-    [id, ownerId],
-  );
-  return (r.rowCount ?? 0) > 0;
-}
-
-function reservedOwnerEmails(): string[] {
-  const env = normalizeEmail(process.env.OWNER_EMAIL);
-  return env ? [env] : [];
-}
-
-export type SignupResult = { account: Account } | { error: "invite" | "email" | "password" };
+export type SignupResult = { account: Account } | { error: "email" | "password" };
 
 /**
- * Uses an invite and creates the account in one transaction. The invite is
- * claimed with a row lock and conditions re-checked under it, so two
- * sign-ups racing on one invite can't both succeed; if the account can't
- * be created the invite stays unused.
+ * Open sign-up: creates the account, its first board ("My board") and its
+ * owner membership in one transaction.
+ *
+ * OWNER_EMAIL is reserved while an old shared board is waiting to be handed
+ * to the owner (legacy tables present, no cutover yet), so nobody else can
+ * register the address first; the address pinned by a cutover stays
+ * reserved for good. Either way the reply is the same as for a taken email.
  */
-export async function signup(inviteInput: unknown, emailInput: unknown, password: unknown): Promise<SignupResult> {
-  if (!isSecret("invite", inviteInput)) return { error: "invite" };
+export async function signup(emailInput: unknown, password: unknown): Promise<SignupResult> {
   const email = normalizeEmail(emailInput);
   if (!email) return { error: "email" };
   if (typeof password !== "string" || password.length < MIN_PASSWORD || password.length > MAX_PASSWORD_INPUT) {
     return { error: "password" };
   }
-  // Cheap check first, so a dead invite costs no password hashing. The
-  // claim below re-checks everything under a row lock.
-  const live = await pool().query(
-    "select 1 from cb_invites where token_hash = $1 and used_at is null and revoked_at is null and expires_at > now()",
-    [hashSecret(inviteInput)],
-  );
-  if (!live.rowCount) return { error: "invite" };
-  // Hashed before the transaction, so no row lock is held during scrypt.
+  // Hashed before the transaction, so nothing is held during scrypt.
   const hash = await hashPassword(password);
   const client = await pool().connect();
   try {
     await client.query("begin");
-    const claimed = await client.query<{ id: string }>(
-      `update cb_invites set used_at = now()
-       where token_hash = $1 and used_at is null and revoked_at is null and expires_at > now()
-       returning id`,
-      [hashSecret(inviteInput)],
+    const reserved = await client.query<{ taken: boolean }>(
+      `select exists (select 1 from cb_cutover where owner_email_norm = $1)
+           or ($1 = $2 and to_regclass('board_items') is not null and not exists (select 1 from cb_cutover)) as taken`,
+      [email, normalizeEmail(process.env.OWNER_EMAIL) ?? ""],
     );
-    if (!claimed.rowCount) {
-      await client.query("rollback");
-      return { error: "invite" };
-    }
-    // The owner's address, pinned at cutover or configured, can never be claimed.
-    const reserved = await client.query<{ n: number }>(
-      `select count(*)::int n from (
-         select email_norm e from cb_accounts union all select owner_email_norm from cb_cutover
-       ) x where e = $1`,
-      [email],
-    );
-    if (reserved.rows[0].n > 0 || reservedOwnerEmails().includes(email)) {
+    if (reserved.rows[0].taken) {
       await client.query("rollback");
       return { error: "email" };
     }
@@ -284,7 +191,9 @@ export async function signup(inviteInput: unknown, emailInput: unknown, password
       await client.query("rollback");
       return { error: "email" };
     }
-    await client.query("update cb_invites set used_by = $1 where id = $2", [id, claimed.rows[0].id]);
+    const boardId = newId();
+    await client.query("insert into cb_boards (id, name, created_by) values ($1, 'My board', $2)", [boardId, id]);
+    await client.query("insert into cb_board_members (board_id, account_id, role) values ($1, $2, 'owner')", [boardId, id]);
     await client.query("commit");
     return { account: { id, email, isOwner: false } };
   } catch (err) {

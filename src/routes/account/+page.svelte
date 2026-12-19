@@ -10,11 +10,6 @@
   <Unavailable />
 {:else}
   <main class="account">
-    <AccountPanel
-      email={data.email}
-      isOwner={data.isOwner}
-      initialTokens={data.initialTokens}
-      initialInvites={data.initialInvites}
-    />
+    <AccountPanel email={data.email} initialTokens={data.initialTokens} />
   </main>
 {/if}

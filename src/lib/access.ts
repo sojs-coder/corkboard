@@ -3,9 +3,11 @@ import { accountsConfig } from "./accounts/config";
 import { accountsReady, pool } from "./accounts/db";
 import { type Account, SESSION_DAYS, sessionAccount } from "./accounts/service";
 import { denyUnlessSignedIn, guardWrite, SESSION_COOKIE } from "./auth";
+import { boardRole, defaultBoard, type Role } from "./accounts/boards";
 import { getStore } from "./store";
-import { AccountStore } from "./store/account";
+import { BoardDbStore } from "./store/account";
 import type { BoardStore } from "./store/types";
+import { isId } from "./validate";
 
 /**
  * The one way board routes reach storage. With accounts mode off this is
@@ -59,7 +61,25 @@ export async function currentAccount(): Promise<Account | null> {
   return sessionAccount(getRequestEvent().cookies.get(ACCOUNT_COOKIE));
 }
 
-type Access = { store: BoardStore; account?: Account; denied?: undefined } | { denied: Response };
+/**
+ * The board an account may open: the one asked for (null = its default
+ * board) if the account is a member of it, with its role there. Null for
+ * a malformed id, an unknown board or a board the account isn't on.
+ */
+export async function boardStoreFor(
+  accountId: string,
+  boardId: string | null,
+): Promise<{ store: BoardStore; boardId: string; role: Role } | null> {
+  if (boardId !== null && !isId(boardId)) return null;
+  const id = boardId ?? (await defaultBoard(accountId));
+  if (!id) return null;
+  const role = await boardRole(accountId, id);
+  return role ? { store: new BoardDbStore(pool(), id), boardId: id, role } : null;
+}
+
+type Access =
+  | { store: BoardStore; account?: Account; boardId?: string; role?: "owner" | "editor"; denied?: undefined }
+  | { denied: Response };
 
 /**
  * Accounts-mode checks shared by every account route: enabled, ready,
@@ -83,7 +103,12 @@ export async function boardAccess(req: Request, kind: "read" | "write"): Promise
   }
   const a = await accountAccess(req, kind);
   if ("denied" in a) return a;
-  return { store: new AccountStore(pool(), a.account.id), account: a.account };
+  // ?board=<id> picks the board; without it, the account's default board.
+  // A board the account isn't a member of (or that doesn't exist) is simply not found.
+  const requested = new URL(req.url).searchParams.get("board");
+  const found = await boardStoreFor(a.account.id, requested || null);
+  if (!found) return { denied: json(404, "Not found") };
+  return { store: found.store, account: a.account, boardId: found.boardId, role: found.role };
 }
 
 export { SESSION_COOKIE as LEGACY_COOKIE };

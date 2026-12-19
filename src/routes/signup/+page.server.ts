@@ -4,7 +4,7 @@ import { currentAccount } from "#lib/access";
 import { accountsConfig } from "#lib/accounts/config";
 import { accountsReady } from "#lib/accounts/db";
 
-/** Only reachable with an invite link; there is no open registration. */
+/** Open registration in accounts mode; signed-in visitors go home. */
 export const load: PageServerLoad = async () => {
   const cfg = accountsConfig();
   if (cfg.mode === "off") error(404, "Not found");

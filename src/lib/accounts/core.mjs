@@ -1,5 +1,5 @@
-// Shared by the app (through core.d.mts), the cutover command in
-// scripts/accounts.mjs and the tests. Plain JavaScript with only Node
+// Shared by the app (through core.d.mts), the cutover in cutover.mjs (run
+// at server start and by scripts/accounts.mjs) and the tests. Plain JavaScript with only Node
 // built-ins, so the command runs with `node` where the app is deployed
 // without a TypeScript toolchain.
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
@@ -73,11 +73,10 @@ export function normalizeEmail(input) {
 }
 
 /** High-entropy secrets: a kind prefix and 32 random bytes. */
-export const TOKEN_PREFIX = { session: "v2.", mcp: "cbm_", invite: "cbi_" };
+export const TOKEN_PREFIX = { session: "v2.", mcp: "cbm_" };
 const TOKEN_RE = {
   session: /^v2\.[A-Za-z0-9_-]{43}$/,
   mcp: /^cbm_[A-Za-z0-9_-]{43}$/,
-  invite: /^cbi_[A-Za-z0-9_-]{43}$/,
 };
 
 export function newSecret(kind) {
@@ -101,10 +100,22 @@ export function newId() {
 }
 
 /**
+ * Serializes schema setup, the upgrade below and the cutover against one
+ * database, across every instance and the command line. Any fixed number.
+ */
+export const LOCK_KEY = 727_211_403;
+
+/**
  * Tables for accounts mode. All live in one namespace (cb_*) next to the
  * legacy board_* tables, which the cutover copies from and never changes.
- * Every board row carries account_id in its primary key, so the same
- * item, string or file id can exist in two accounts without touching.
+ * Board content is keyed by board: board_id is part of every content
+ * primary and foreign key, so the same item, string or file id can exist on
+ * two boards without touching. Accounts reach boards only through
+ * cb_board_members.
+ *
+ * Every statement is idempotent. On a database from before boards existed,
+ * the content tables already exist keyed by account_id and are left alone
+ * here; upgradeToBoards() converts them.
  */
 export const ACCOUNTS_SCHEMA = `
 create table if not exists cb_accounts (
@@ -145,38 +156,64 @@ create table if not exists cb_tokens (
   revoked_at timestamptz
 );
 create index if not exists cb_tokens_account on cb_tokens (account_id);
-create table if not exists cb_items (
+create table if not exists cb_boards (
+  id text primary key,
+  name text not null,
+  created_by text not null references cb_accounts(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create table if not exists cb_board_members (
+  board_id text not null references cb_boards(id) on delete cascade,
   account_id text not null references cb_accounts(id) on delete cascade,
+  role text not null check (role in ('owner', 'editor')),
+  joined_at timestamptz not null default now(),
+  primary key (board_id, account_id)
+);
+create index if not exists cb_board_members_account on cb_board_members (account_id);
+create unique index if not exists cb_board_members_one_owner on cb_board_members (board_id) where role = 'owner';
+create table if not exists cb_share_codes (
+  id text primary key,
+  board_id text not null references cb_boards(id) on delete cascade,
+  code_hash text not null unique,
+  hint text not null,
+  created_by text not null references cb_accounts(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  revoked_at timestamptz
+);
+create index if not exists cb_share_codes_board on cb_share_codes (board_id);
+create table if not exists cb_items (
+  board_id text not null references cb_boards(id) on delete cascade,
   id text not null,
   data jsonb not null,
   updated_at timestamptz not null default now(),
-  primary key (account_id, id)
+  primary key (board_id, id)
 );
 create table if not exists cb_links (
-  account_id text not null,
+  board_id text not null,
   id text not null,
   from_id text not null,
   to_id text not null,
   color text not null default 'red',
-  primary key (account_id, id),
-  foreign key (account_id, from_id) references cb_items(account_id, id) on delete cascade,
-  foreign key (account_id, to_id) references cb_items(account_id, id) on delete cascade
+  primary key (board_id, id),
+  foreign key (board_id, from_id) references cb_items(board_id, id) on delete cascade,
+  foreign key (board_id, to_id) references cb_items(board_id, id) on delete cascade
 );
 create table if not exists cb_files (
-  account_id text not null references cb_accounts(id) on delete cascade,
+  board_id text not null references cb_boards(id) on delete cascade,
   id text not null,
   name text not null,
   mime text not null,
   size bigint not null,
   data bytea not null,
   created_at timestamptz not null default now(),
-  primary key (account_id, id)
+  primary key (board_id, id)
 );
 create table if not exists cb_meta (
-  account_id text not null references cb_accounts(id) on delete cascade,
+  board_id text not null references cb_boards(id) on delete cascade,
   key text not null,
   value text not null,
-  primary key (account_id, key)
+  primary key (board_id, key)
 );
 create table if not exists cb_cutover (
   id int primary key check (id = 1),
@@ -188,6 +225,73 @@ create table if not exists cb_cutover (
   source_counts jsonb not null
 );
 `;
+
+const CONTENT_TABLES = ["cb_items", "cb_links", "cb_files", "cb_meta"];
+const quoteIdent = (name) => `"${String(name).replace(/"/g, '""')}"`;
+
+/**
+ * Converts content keyed by account (account_id) to content keyed by board
+ * (board_id). Each account gets a board whose id IS the account id, named
+ * "My board", with the account as owner, so every existing row already
+ * names its board and no content row is deleted, copied or rewritten: the
+ * column is renamed (primary keys and the link foreign keys follow the
+ * rename) and the foreign key to cb_accounts is swapped for one to
+ * cb_boards. Returns true if anything changed; a no-op once done.
+ *
+ * The caller holds a transaction and pg_advisory_xact_lock(LOCK_KEY), and
+ * has run ACCOUNTS_SCHEMA in it.
+ */
+export async function upgradeToBoards(c) {
+  const r = await c.query(
+    `select table_name from information_schema.columns
+     where table_schema = current_schema() and column_name = 'account_id' and table_name = any($1::text[])`,
+    [CONTENT_TABLES],
+  );
+  const old = new Set(r.rows.map((x) => x.table_name));
+  if (!old.size) return false;
+  // All four at once, in one fixed order, before anything else touches them.
+  await c.query(`lock table ${CONTENT_TABLES.join(", ")} in access exclusive mode`);
+  await c.query(
+    `insert into cb_boards (id, name, created_by, created_at)
+     select a.id, 'My board', a.id, a.created_at from cb_accounts a
+     on conflict (id) do nothing`,
+  );
+  await c.query(
+    `insert into cb_board_members (board_id, account_id, role, joined_at)
+     select a.id, a.id, 'owner', a.created_at from cb_accounts a
+     join cb_boards b on b.id = a.id and b.created_by = a.id
+     on conflict (board_id, account_id) do nothing`,
+  );
+  for (const t of CONTENT_TABLES) {
+    if (!old.has(t)) continue;
+    const fks = await c.query(
+      "select conname from pg_constraint where conrelid = $1::regclass and contype = 'f' and confrelid = 'cb_accounts'::regclass",
+      [t],
+    );
+    for (const { conname } of fks.rows) await c.query(`alter table ${t} drop constraint ${quoteIdent(conname)}`);
+    await c.query(`alter table ${t} rename column account_id to board_id`);
+    // cb_links reaches cb_boards through its (board_id, from_id/to_id) keys into cb_items.
+    if (t !== "cb_links") {
+      await c.query(`alter table ${t} add constraint ${t}_board_id_fkey foreign key (board_id) references cb_boards(id) on delete cascade`);
+    }
+  }
+  return true;
+}
+
+/** Creates or upgrades the accounts tables. Same preconditions as upgradeToBoards. */
+export async function ensureSchema(c) {
+  await c.query(ACCOUNTS_SCHEMA);
+  return upgradeToBoards(c);
+}
+
+/** "board_id" once upgraded, "account_id" before, null if cb_items doesn't exist. */
+export async function contentKey(c) {
+  const r = await c.query(
+    `select column_name from information_schema.columns
+     where table_schema = current_schema() and table_name = 'cb_items' and column_name in ('board_id', 'account_id')`,
+  );
+  return r.rows[0]?.column_name ?? null;
+}
 
 /** The legacy tables, exactly as PostgresStore creates them. */
 export const LEGACY_SCHEMA = `

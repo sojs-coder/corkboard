@@ -1,9 +1,10 @@
 import { createHash, timingSafeEqual } from "crypto";
 import { accountsConfig } from "../accounts/config";
 import { accountsReady, pool } from "../accounts/db";
+import { defaultBoard } from "../accounts/boards";
 import { tokenAccount } from "../accounts/service";
 import { getStore } from "../store";
-import { AccountStore } from "../store/account";
+import { BoardDbStore } from "../store/account";
 import type { BoardStore } from "../store/types";
 
 /**
@@ -14,7 +15,9 @@ import type { BoardStore } from "../store/types";
  * usable key the endpoint answers 404 to everything, in development too.
  *
  * Accounts mode on: only a per-account credential (cbm_…) opens it, looked
- * up by its hash; it opens that account's board and nothing else.
+ * up by its hash; it opens that account's default board (the oldest board
+ * it owns, else the first it joined) and nothing else. Other boards the
+ * account can reach are not available over MCP.
  * MCP_API_KEY, API_KEY, AUTH_PASSWORD and browser sessions never do.
  */
 
@@ -105,7 +108,11 @@ async function accountGate(req: Request, configured: boolean): Promise<Gate> {
   if (origin !== null && !allowedOrigins().has(origin)) return { denied: json(403, "Origin not allowed") };
   const given = bearer(req);
   const found = given ? await tokenAccount(given) : null;
-  if (found) return { store: new AccountStore(pool(), found.accountId), clientId: found.tokenId };
+  if (found) {
+    const boardId = await defaultBoard(found.accountId);
+    if (!boardId) return { denied: json(409, "This account has no board") };
+    return { store: new BoardDbStore(pool(), boardId), clientId: found.tokenId };
+  }
   if (req.headers.has("authorization")) await slowDown();
   return { denied: json(401, "Missing, wrong or revoked MCP credential", challenge()) };
 }

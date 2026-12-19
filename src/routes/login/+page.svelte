@@ -11,7 +11,7 @@
 {:else}
   <main class="login">
     <div class="login-card">
-      <h1>Vision board</h1>
+      <h1>Cork board</h1>
       {#if data.misconfigured}
         <p class="login-note">
           This server has no password set. Set AUTH_PASSWORD (and AUTH_SECRET) and restart it.

@@ -11,8 +11,9 @@
   import ItemView from "./ItemView.svelte";
   import Strings from "./Strings.svelte";
   import EditDialog from "./EditDialog.svelte";
+  import FilePreview from "./FilePreview.svelte";
   import { pinPoint } from "./geometry";
-  import { api, newId } from "./api";
+  import { api, ApiError, newId } from "./api";
   import { firstUrl } from "./text";
 
   interface View {
@@ -41,13 +42,24 @@
     canSignOut = false,
     accountLink = false,
     fileBase = "/api/files",
+    boardId,
+    boardName,
+    role,
   }: {
     initial: BoardData;
     canSignOut?: boolean;
     accountLink?: boolean;
     /** Where uploads are downloaded from: /api/files, or /api/v2/files in accounts mode. */
     fileBase?: string;
+    /** Accounts mode with several boards: which one this is. Unset means the single board. */
+    boardId?: string;
+    boardName?: string;
+    role?: "owner" | "editor";
   } = $props();
+
+  // Every content call names the board when there is one.
+  const q = $derived(boardId ? `?board=${encodeURIComponent(boardId)}` : "");
+  const viewKey = $derived(boardId ? `cb-view:${boardId}` : "cb-view");
 
   // Items, links and view are replaced wholesale on every change (never mutated),
   // so $state.raw keeps them cheap and gives children a fresh object per change.
@@ -60,6 +72,7 @@
   let selectedLink = $state<string | null>(null);
   let stringMode = $state.raw<{ from: string | null } | null>(null);
   let editing = $state<string | null>(null);
+  let previewing = $state<{ url: string; name: string } | null>(null);
   let toast = $state<string | null>(null);
   let ready = $state(false);
 
@@ -122,7 +135,7 @@
   };
 
   onMount(() => {
-    const saved = localStorage.getItem("cb-view");
+    const saved = localStorage.getItem(viewKey);
     let restored = false;
     if (saved) {
       try {
@@ -142,7 +155,8 @@
   $effect(() => {
     if (!ready) return;
     const v = view;
-    const t = setTimeout(() => localStorage.setItem("cb-view", JSON.stringify(v)), 300);
+    const key = viewKey;
+    const t = setTimeout(() => localStorage.setItem(key, JSON.stringify(v)), 300);
     return () => clearTimeout(t);
   });
 
@@ -176,11 +190,13 @@
     const onVisible = async () => {
       if (document.visibilityState !== "visible" || gesture.t !== "none") return;
       try {
-        const board = (await api("GET", "/api/board")) as BoardData;
+        const board = (await api("GET", `/api/board${q}`)) as BoardData;
         updateItems(() => Object.fromEntries(board.items.map((i) => [i.id, i])));
         links = board.links;
-      } catch {
-        /* offline: keep what we have */
+      } catch (e) {
+        // The board was deleted, or you were taken off it.
+        if (boardId && e instanceof ApiError && e.status === 404) window.location.href = "/";
+        /* otherwise offline: keep what we have */
       }
     };
     document.addEventListener("visibilitychange", onVisible);
@@ -196,14 +212,14 @@
 
   const patchItem = (id: string, patch: Partial<Item>) => {
     patchLocal(id, patch);
-    save(api("PATCH", `/api/items/${id}`, patch));
+    save(api("PATCH", `/api/items/${id}${q}`, patch));
   };
 
   const addItem = (item: Item, edit = false) => {
     updateItems((cur) => ({ ...cur, [item.id]: item }));
     selected = item.id;
     selectedLink = null;
-    save(api("POST", "/api/items", item));
+    save(api("POST", `/api/items${q}`, item));
     if (edit) editing = item.id;
   };
 
@@ -215,7 +231,7 @@
     });
     links = links.filter((l) => l.from !== id && l.to !== id);
     selected = null;
-    save(api("DELETE", `/api/items/${id}`));
+    save(api("DELETE", `/api/items/${id}${q}`));
   };
 
   const addLink = (from: string, to: string) => {
@@ -226,13 +242,13 @@
     }
     const link: Link = { id: newId(), from, to, color: "red" };
     links = [...links, link];
-    save(api("POST", "/api/links", link));
+    save(api("POST", `/api/links${q}`, link));
   };
 
   const deleteLink = (id: string) => {
     links = links.filter((l) => l.id !== id);
     selectedLink = null;
-    save(api("DELETE", `/api/links/${id}`));
+    save(api("DELETE", `/api/links/${id}${q}`));
   };
 
   /** Middle of what's on screen, in board coordinates. */
@@ -282,7 +298,7 @@
     fd.append("file", file);
     let meta: { id: string; name: string; mime: string };
     try {
-      const res = await fetch("/api/files", { method: "POST", body: fd });
+      const res = await fetch(`/api/files${q}`, { method: "POST", body: fd });
       if (res.status === 401) {
         window.location.href = "/login";
         return;
@@ -356,11 +372,11 @@
   const finishDrag = (g: Gesture) => {
     if (g.t === "drag" && g.moved) {
       const it = items[g.id];
-      if (it) save(api("PATCH", `/api/items/${g.id}`, { x: it.x, y: it.y, z: it.z }));
+      if (it) save(api("PATCH", `/api/items/${g.id}${q}`, { x: it.x, y: it.y, z: it.z }));
     }
     if (g.t === "resize" && g.moved) {
       const it = items[g.id];
-      if (it) save(api("PATCH", `/api/items/${g.id}`, { w: it.w, h: it.h }));
+      if (it) save(api("PATCH", `/api/items/${g.id}${q}`, { w: it.w, h: it.h }));
     }
   };
 
@@ -485,9 +501,10 @@
   // ---------- keyboard ----------
 
   const onKey = (e: KeyboardEvent) => {
-    if (editing) return;
+    if (editing || previewing) return;
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.key !== "Escape" && (tag === "BUTTON" || tag === "A")) return;
     if (e.key === "Escape") {
       stringMode = null;
       selected = null;
@@ -524,8 +541,8 @@
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
-      const res = (await api("POST", "/api/import", data)) as { added: { items: number; links: number } };
-      const board = (await api("GET", "/api/board")) as BoardData;
+      const res = (await api("POST", `/api/import${q}`, data)) as { added: { items: number; links: number } };
+      const board = (await api("GET", `/api/board${q}`)) as BoardData;
       updateItems(() => Object.fromEntries(board.items.map((i) => [i.id, i])));
       links = board.links;
       say(`Added ${res.added.items} things and ${res.added.links} strings.`);
@@ -554,7 +571,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="app">
+<div class="app{boardId ? ' has-board' : ''}">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     bind:this={container}
@@ -591,12 +608,25 @@
   </div>
   <div class="frame" aria-hidden="true"></div>
 
+  {#if boardId}
+    <div class="boardbar" hidden={!!stringMode}>
+      <a class="chip" href="/">← Boards</a>
+      {#if boardName}
+        <span class="boardbar-name" title={boardName}>{boardName}</span>
+      {/if}
+    </div>
+  {/if}
+
   <div class="topbar" hidden={!!stringMode}>
     <button class="chip" onclick={fit} title="Show everything">Fit</button>
     <button class="chip" onclick={() => importInput?.click()} title="Add notes from a board file">Import</button>
     <button class="chip" onclick={exportBoard} title="Download the board as a file">Export</button>
+    {#if boardId}
+      {@const shareTitle = role === "owner" ? "Share codes and members" : "Members"}
+      <a class="chip" href="/b/{encodeURIComponent(boardId)}/share" title={shareTitle}>Share</a>
+    {/if}
     {#if accountLink}
-      <a class="chip" href="/account" title="MCP credentials and invites">Account</a>
+      <a class="chip" href="/account" title="MCP credentials">Account</a>
     {/if}
     {#if canSignOut}
       <button class="chip" onclick={signOut}>Sign out</button>
@@ -640,7 +670,9 @@
           <a class="button" href={url} target="_blank" rel="noreferrer noopener">Open link</a>
         {/if}
         {#if sel.fileId}
-          <a class="button" href="{fileBase}/{sel.fileId}" target="_blank" rel="noreferrer">Open</a>
+          {@const fileUrl = `${fileBase}/${sel.fileId}`}
+          <button onclick={() => (previewing = { url: fileUrl, name: sel.fileName || sel.text || "Attachment" })}>Preview</button>
+          <a class="button" href="{fileUrl}?download" download>Download</a>
         {/if}
         <button class="danger" onclick={() => deleteItem(sel.id)}>Remove</button>
       {/if}
@@ -649,6 +681,10 @@
         <button class="danger" onclick={() => deleteLink(linkId)}>Cut string</button>
       {/if}
     </div>
+  {/if}
+
+  {#if previewing}
+    <FilePreview {...previewing} onClose={() => (previewing = null)} />
   {/if}
 
   <nav class="toolbar" aria-label="Add to the board">

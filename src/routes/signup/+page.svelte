@@ -11,7 +11,7 @@
 {:else}
   <main class="login">
     <div class="login-card">
-      <h1>Vision board</h1>
+      <h1>Cork board</h1>
       <SignupForm />
     </div>
   </main>

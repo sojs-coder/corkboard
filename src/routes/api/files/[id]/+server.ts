@@ -9,7 +9,7 @@ import { isId } from "#lib/validate";
  * cached privately for a year at this URL, so in accounts mode this path is
  * refused outright; account files live at /api/v2/files/:id, never cached.
  */
-export const GET: RequestHandler = async ({ request: req, params }) => {
+export const GET: RequestHandler = async ({ request: req, params, url }) => {
   if (accountsConfig().mode !== "off") {
     return Response.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
@@ -19,5 +19,5 @@ export const GET: RequestHandler = async ({ request: req, params }) => {
   if (!isId(id)) return Response.json({ error: "Bad id" }, { status: 400 });
   const file = await access.store.getFile(id);
   if (!file) return Response.json({ error: "Not found" }, { status: 404 });
-  return fileResponse(file, "private, max-age=31536000, immutable");
+  return fileResponse(file, "private, max-age=31536000, immutable", url.searchParams);
 };

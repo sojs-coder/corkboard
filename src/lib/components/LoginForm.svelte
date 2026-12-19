@@ -56,4 +56,7 @@
     {busy ? "Opening…" : "Open the board"}
   </button>
   {#if error}<p class="login-error">{error}</p>{/if}
+  {#if withEmail}
+    <p class="login-switch">No account? <a href="/signup">Create one</a></p>
+  {/if}
 </form>
