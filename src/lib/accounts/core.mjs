@@ -235,6 +235,8 @@ create table if not exists cb_tasks (
 );
 create index if not exists cb_tasks_board on cb_tasks (board_id);
 create index if not exists cb_tasks_account on cb_tasks (account_id);
+alter table cb_tasks add column if not exists notes text not null default '';
+alter table cb_tasks add column if not exists attachments jsonb not null default '[]';
 create table if not exists cb_columns (
   id text primary key,
   scope text not null,

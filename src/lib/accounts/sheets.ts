@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Column, Fields, Scope, Task, TaskGithub, TaskGoogle, TaskStatus } from "../sheets";
-import { cleanFields, isDate, sectionsOf, TASK_STATUSES } from "../sheets";
+import { cleanAttachments, cleanFields, isDate, MAX_NOTES, sectionsOf, TASK_STATUSES, type TaskAttachment } from "../sheets";
 import { contactKey } from "../contacts";
 import { pool } from "./db";
 
@@ -12,14 +12,14 @@ const VISIBLE = `(t.board_id in (select board_id from cb_board_members where acc
 const MEMBER = (n: number) => `exists (select 1 from cb_board_members m where m.board_id = $${n} and m.account_id = $1)`;
 
 type TaskRow = {
-  id: string; account_id: string; board_id: string | null; item_id: string | null; title: string; status: TaskStatus;
+  id: string; account_id: string; board_id: string | null; item_id: string | null; title: string; notes: string; attachments: TaskAttachment[]; status: TaskStatus;
   due: string | null; hard_due: string | null; people: string[]; src: string; fields: Fields;
   github: TaskGithub | null; google: TaskGoogle | null; position: number; created_at: Date; updated_at: Date;
 };
-const TASK_COLS = `t.id, t.account_id, t.board_id, t.item_id, t.title, t.status, to_char(t.due, 'YYYY-MM-DD') as due,
+const TASK_COLS = `t.id, t.account_id, t.board_id, t.item_id, t.title, t.notes, t.attachments, t.status, to_char(t.due, 'YYYY-MM-DD') as due,
   to_char(t.hard_due, 'YYYY-MM-DD') as hard_due, t.people, t.src, t.fields, t.github, t.google, t.position, t.created_at, t.updated_at`;
 const toTask = (r: TaskRow): Task => ({
-  id: r.id, accountId: r.account_id, boardId: r.board_id, itemId: r.item_id, title: r.title, status: r.status,
+  id: r.id, accountId: r.account_id, boardId: r.board_id, itemId: r.item_id, title: r.title, notes: r.notes ?? "", attachments: r.attachments ?? [], status: r.status,
   due: r.due, hardDue: r.hard_due, people: r.people ?? [], src: r.src, fields: r.fields ?? {}, github: r.github, google: r.google,
   position: r.position, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
 });
@@ -38,7 +38,7 @@ export async function getTask(accountId: string, id: string): Promise<Task | nul
 }
 
 /** What a client (or the MCP, or a sync) may set on a task. Null when the input isn't valid. */
-export type TaskInput = Partial<Pick<Task, "boardId" | "itemId" | "title" | "status" | "due" | "hardDue" | "people" | "fields" | "position" | "src" | "github" | "google">>;
+export type TaskInput = Partial<Pick<Task, "boardId" | "itemId" | "title" | "notes" | "attachments" | "status" | "due" | "hardDue" | "people" | "fields" | "position" | "src" | "github" | "google">>;
 
 export function cleanTaskInput(input: unknown, creating: boolean): TaskInput | null {
   if (!input || typeof input !== "object") return null;
@@ -46,6 +46,8 @@ export function cleanTaskInput(input: unknown, creating: boolean): TaskInput | n
   const out: TaskInput = {};
   if ("title" in o) { if (typeof o.title !== "string" || !o.title.trim()) return null; out.title = o.title.trim().slice(0, 500); }
   else if (creating) return null;
+  if ("notes" in o) { if (typeof o.notes !== "string") return null; out.notes = o.notes.slice(0, MAX_NOTES); }
+  if ("attachments" in o) { const a = cleanAttachments(o.attachments); if (!a) return null; out.attachments = a; }
   if ("status" in o) { const s = TASK_STATUSES.find((x) => x === o.status); if (!s) return null; out.status = s; }
   for (const [k, key] of [["due", "due"], ["hardDue", "hardDue"]] as const) if (k in o) {
     if (o[k] === null || o[k] === "") out[key] = null; else if (isDate(o[k])) out[key] = o[k] as string; else return null;
@@ -68,13 +70,14 @@ async function canUseBoard(accountId: string, boardId: string | null | undefined
 export async function createTask(accountId: string, input: TaskInput & { title: string }): Promise<Task | null> {
   if (!(await canUseBoard(accountId, input.boardId))) return null;
   const r = await pool().query<{ id: string }>(
-    `insert into cb_tasks (id, account_id, board_id, item_id, title, status, due, hard_due, people, src, fields, github, google, position)
+    `insert into cb_tasks (id, account_id, board_id, item_id, title, status, due, hard_due, people, src, fields, github, google, position, notes, attachments)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
-       coalesce($14, (select coalesce(max(position), 0) + 1 from cb_tasks where account_id = $2)))
+       coalesce($14, (select coalesce(max(position), 0) + 1 from cb_tasks where account_id = $2)), $15, $16)
      returning id`,
     [randomUUID(), accountId, input.boardId ?? null, input.itemId ?? null, input.title, input.status ?? "todo", input.due ?? null,
      input.hardDue ?? null, JSON.stringify(input.people ?? []), input.src ?? "you", JSON.stringify(input.fields ?? {}),
-     input.github ? JSON.stringify(input.github) : null, input.google ? JSON.stringify(input.google) : null, input.position ?? null],
+     input.github ? JSON.stringify(input.github) : null, input.google ? JSON.stringify(input.google) : null, input.position ?? null,
+     input.notes ?? "", JSON.stringify(input.attachments ?? [])],
   );
   return getTask(accountId, r.rows[0].id);
 }
@@ -86,6 +89,8 @@ export async function updateTask(accountId: string, id: string, patch: TaskInput
   const vals: unknown[] = [accountId, id];
   const set = (col: string, v: unknown, cast = "") => { vals.push(v); sets.push(`${col} = $${vals.length}${cast}`); };
   if (patch.title !== undefined) set("title", patch.title);
+  if (patch.notes !== undefined) set("notes", patch.notes);
+  if (patch.attachments !== undefined) set("attachments", JSON.stringify(patch.attachments), "::jsonb");
   if (patch.status !== undefined) set("status", patch.status);
   if (patch.due !== undefined) set("due", patch.due, "::date");
   if (patch.hardDue !== undefined) set("hard_due", patch.hardDue, "::date");

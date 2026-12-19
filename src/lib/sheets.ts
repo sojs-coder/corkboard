@@ -49,6 +49,40 @@ export interface TaskGoogle {
   updated?: string;
 }
 
+/**
+ * A file or link on a task. Files live on a board (boardId + fileId); links have a url.
+ * from "google" marks links Google Tasks attached (the email, Doc or Chat message a task
+ * came from): Google's API makes those read-only, so sync replaces them and never pushes them.
+ */
+export interface TaskAttachment {
+  name: string;
+  url?: string;
+  boardId?: string;
+  fileId?: string;
+  from?: "google";
+}
+
+export const MAX_NOTES = 8192; // Google Tasks' limit on notes
+
+const SAFE_URL = /^(https?:|mailto:)/i;
+/** Attachments from a client: each needs a name and either a safe url or a board file. Null if not a list. */
+export function cleanAttachments(v: unknown): TaskAttachment[] | null {
+  if (!Array.isArray(v)) return null;
+  const out: TaskAttachment[] = [];
+  for (const a of v.slice(0, 50) as Record<string, unknown>[]) {
+    if (!a || typeof a.name !== "string" || !a.name.trim()) continue;
+    const x: TaskAttachment = { name: a.name.trim().slice(0, 300) };
+    if (typeof a.url === "string" && SAFE_URL.test(a.url) && a.url.length <= 2000) x.url = a.url;
+    if (typeof a.boardId === "string" && ID.test(a.boardId) && typeof a.fileId === "string" && ID.test(a.fileId)) {
+      x.boardId = a.boardId;
+      x.fileId = a.fileId;
+    }
+    if (a.from === "google") x.from = "google";
+    if (x.url || x.fileId) out.push(x);
+  }
+  return out;
+}
+
 export interface Task {
   id: string;
   accountId: string;
@@ -57,6 +91,9 @@ export interface Task {
   /** The pin it's attached to, on boardId. */
   itemId: string | null;
   title: string;
+  /** The description; syncs with Google Tasks' notes. */
+  notes: string;
+  attachments: TaskAttachment[];
   status: TaskStatus;
   /** YYYY-MM-DD */
   due: string | null;

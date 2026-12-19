@@ -529,6 +529,7 @@ export function createBoardServer(scope: BoardScope): McpServer {
   const taskOut = (t: Task) => ({
     id: t.id, title: t.title, status: t.status, board: t.boardId, item: t.itemId, due: t.due, hardDue: t.hardDue,
     people: t.people, src: t.src, fields: t.fields, github: t.github,
+    notes: t.notes, attachments: t.attachments.map((a) => ({ name: a.name, url: a.url, file: a.fileId ? `${a.boardId}/${a.fileId}` : undefined, from: a.from })),
   });
   /** The board id a tool means: the one given (if this credential opens it) or the default. */
   const boardIdFor = async (board?: string) => {
@@ -565,6 +566,7 @@ export function createBoardServer(scope: BoardScope): McpServer {
       description: "Creates a task. Only when the user asks. Without `board` it's a loose task on your Tasks sheet; `item` attaches it to a pin on that board.",
       inputSchema: z.object({
         title: z.string().trim().min(1).max(500),
+        notes: z.string().max(8192).optional().describe("Description"),
         board: z.string().regex(/^[A-Za-z0-9_-]{6,64}$/).optional().describe("Board id from list_boards. Leave out for a loose task"),
         item: ID.optional().describe("Pin on `board` to attach it to"),
         due: DATE.optional(),
@@ -573,12 +575,12 @@ export function createBoardServer(scope: BoardScope): McpServer {
       }),
       annotations: { title: "Add a task", ...WRITE, idempotentHint: false },
     },
-    ({ title, board, item, due, people, status }) =>
+    ({ title, notes, board, item, due, people, status }) =>
       guarded(async () => {
         if (board && !(await scope.open(board))) return fail(`Not added: no board with id ${board}.`);
         if (item && !board) return fail("Not added: `item` needs `board`.");
         if (item && board && !(await checkItem(board, item))) return fail(`Not added: no item with id ${item}.`);
-        const input = cleanTaskInput({ title, boardId: board ?? null, itemId: item ?? null, due: due ?? null, people: people ?? [], status }, true);
+        const input = cleanTaskInput({ title, notes: notes ?? "", boardId: board ?? null, itemId: item ?? null, due: due ?? null, people: people ?? [], status }, true);
         if (!input?.title) return fail("Not added: those values aren't valid.");
         const task = await createTask(accountId, { ...input, title: input.title, src: "claude" });
         if (!task) return fail("Not added: that board isn't yours.");
@@ -591,10 +593,11 @@ export function createBoardServer(scope: BoardScope): McpServer {
     "update_task",
     {
       title: "Update a task",
-      description: "Changes a task's title, status, dates, people, board or pin. Only when the user asks. Null clears a date, board or item.",
+      description: "Changes a task's title, description, status, dates, people, board or pin. Only when the user asks. Null clears a date, board or item.",
       inputSchema: z.object({
         id: TASK_ID,
         title: z.string().trim().min(1).max(500).optional(),
+        notes: z.string().max(8192).optional().describe("Description; replaces it"),
         status: z.enum(TASK_STATUSES).optional(),
         due: DATE.nullable().optional(),
         hard_due: DATE.nullable().optional(),
@@ -604,14 +607,14 @@ export function createBoardServer(scope: BoardScope): McpServer {
       }),
       annotations: { title: "Update a task", ...WRITE, idempotentHint: true },
     },
-    ({ id, title, status, due, hard_due, people, board, item }) =>
+    ({ id, title, notes, status, due, hard_due, people, board, item }) =>
       guarded(async () => {
         if (board && !(await scope.open(board))) return fail(`Not updated: no board with id ${board}.`);
         const current = await getTask(accountId, id);
         if (!current) return fail(`Not updated: no task with id ${id}.`);
         const onBoard = board === undefined ? current.boardId : board;
         if (item && (!onBoard || !(await checkItem(onBoard, item)))) return fail(`Not updated: no item with id ${item} on the task's board.`);
-        const raw: Record<string, unknown> = { title, status, due, hardDue: hard_due, people, boardId: board, itemId: item };
+        const raw: Record<string, unknown> = { title, notes, status, due, hardDue: hard_due, people, boardId: board, itemId: item };
         if (board === null && item === undefined) raw.itemId = null;
         for (const k of Object.keys(raw)) if (raw[k] === undefined) delete raw[k];
         if (!Object.keys(raw).length) return fail("Not updated: give at least one field to change.");

@@ -1,4 +1,4 @@
-import type { Task, TaskGoogle, TaskStatus } from "../sheets";
+import type { Task, TaskAttachment, TaskGoogle, TaskStatus } from "../sheets";
 import { pool } from "../accounts/db";
 import { createTask, listTasks, updateTask } from "../accounts/sheets";
 import { listeners } from "../accounts/taskHooks";
@@ -17,7 +17,12 @@ import { gfetch, googleAccounts, googleConfigured } from "./auth";
 
 const API = "https://tasks.googleapis.com/tasks/v1";
 
-type GTask = { id: string; title?: string; status?: "needsAction" | "completed"; due?: string; updated: string; deleted?: boolean; selfLink?: string };
+type GTask = {
+  id: string; title?: string; notes?: string; status?: "needsAction" | "completed"; due?: string; updated: string; deleted?: boolean; selfLink?: string;
+  /** Read-only in Google's API: the email, Chat message or Keep note a task came from. */
+  links?: { type?: string; description?: string; link?: string }[];
+  assignmentInfo?: { linkToTask?: string; surfaceType?: string; driveResourceInfo?: { driveFileId?: string } };
+};
 type GList = { id: string; title: string };
 type Page<T> = { items?: T[]; nextPageToken?: string };
 
@@ -31,8 +36,9 @@ export const dueFromGoogle = (d: string | undefined | null): string | null => (d
 /** The date a task shows in Google: its due, else its hard stop. */
 const taskDue = (t: Pick<Task, "due" | "hardDue">) => t.due ?? t.hardDue;
 
-export const googleBody = (t: Pick<Task, "title" | "status" | "due" | "hardDue">) => ({
+export const googleBody = (t: Pick<Task, "title" | "notes" | "status" | "due" | "hardDue">) => ({
   title: t.title,
+  notes: t.notes,
   status: t.status === "done" ? "completed" : "needsAction",
   due: dueToGoogle(taskDue(t)),
   // Google keeps completed=now when status goes completed; clear it on reopen.
@@ -47,11 +53,29 @@ export const statusFromGoogle = (g: GTask["status"], current: TaskStatus | null)
  * What to do with a linked pair: nothing when they already agree, otherwise
  * the side written last wins.
  */
-export function decide(t: Pick<Task, "title" | "status" | "due" | "hardDue" | "updatedAt">, g: Pick<GTask, "title" | "status" | "due" | "updated">): "same" | "pull" | "push" {
-  const same = (g.title ?? "") === t.title && (g.status === "completed") === (t.status === "done") && dueFromGoogle(g.due) === taskDue(t);
+export function decide(t: Pick<Task, "title" | "notes" | "status" | "due" | "hardDue" | "updatedAt">, g: Pick<GTask, "title" | "notes" | "status" | "due" | "updated">): "same" | "pull" | "push" {
+  const same = (g.title ?? "") === t.title && (g.notes ?? "") === t.notes && (g.status === "completed") === (t.status === "done") && dueFromGoogle(g.due) === taskDue(t);
   if (same) return "same";
   return Date.parse(g.updated) > Date.parse(t.updatedAt) ? "pull" : "push";
 }
+
+const LINK_NAMES: Record<string, string> = { email: "Email", generic: "Link", chat_message: "Chat message", keep_note: "Keep note" };
+
+/** Google's read-only links on a task (and the Doc it was assigned from), as attachments. */
+export function googleAttachments(g: Pick<GTask, "links" | "assignmentInfo">): TaskAttachment[] {
+  const out: TaskAttachment[] = [];
+  for (const l of g.links ?? [])
+    if (l.link && /^https?:/i.test(l.link)) out.push({ name: (l.description || LINK_NAMES[l.type ?? ""] || "Link").slice(0, 300), url: l.link, from: "google" });
+  const doc = g.assignmentInfo?.driveResourceInfo?.driveFileId;
+  if (doc && /^[\w-]+$/.test(doc)) out.push({ name: "Google Doc", url: `https://docs.google.com/document/d/${doc}`, from: "google" });
+  else if (g.assignmentInfo?.linkToTask && /^https?:/i.test(g.assignmentInfo.linkToTask))
+    out.push({ name: g.assignmentInfo.surfaceType === "SPACE" ? "Chat space" : "Source", url: g.assignmentInfo.linkToTask, from: "google" });
+  return out;
+}
+
+/** A task's own attachments plus Google's current ones (which replace any Google ones it had). */
+export const withGoogleAttachments = (mine: TaskAttachment[], g: Pick<GTask, "links" | "assignmentInfo">) =>
+  [...mine.filter((a) => a.from !== "google"), ...googleAttachments(g)];
 
 /** The list id inside a Google task's selfLink, for tasks made in "@default". */
 export const listOf = (selfLink: string | undefined, fallback: string) => /\/lists\/([^/]+)\/tasks\//.exec(selfLink ?? "")?.[1] ?? fallback;
@@ -178,20 +202,29 @@ async function runSync(accountId: string): Promise<SyncResult> {
           if (!t) {
             if (!title) continue;
             await createTask(accountId, {
-              title, status: statusFromGoogle(g.status, null), due: dueFromGoogle(g.due), src: "google", google: link,
+              title, notes: (g.notes ?? "").slice(0, 8192), attachments: googleAttachments(g),
+              status: statusFromGoogle(g.status, null), due: dueFromGoogle(g.due), src: "google", google: link,
               boardId: boardByName.get(list.title.trim().toLowerCase()) ?? null,
             });
             res.created++;
             continue;
           }
           const what = decide(t, g);
+          const attachments = withGoogleAttachments(t.attachments, g);
+          const attChanged = JSON.stringify(attachments) !== JSON.stringify(t.attachments);
           if (what === "pull" && title) {
-            await updateTask(accountId, t.id, { title, status: statusFromGoogle(g.status, t.status), due: dueFromGoogle(g.due), google: link });
+            await updateTask(accountId, t.id, {
+              title, notes: (g.notes ?? "").slice(0, 8192), attachments, status: statusFromGoogle(g.status, t.status), due: dueFromGoogle(g.due), google: link,
+            });
             res.updated++;
-          } else if (what === "push") {
-            const pushed = await push(accountId, { ...t, google: link });
-            if (pushed) await updateTask(accountId, t.id, { google: pushed });
-            res.pushed++;
+          } else {
+            if (what === "push") {
+              const pushed = await push(accountId, { ...t, google: link });
+              if (pushed) await updateTask(accountId, t.id, { google: pushed });
+              res.pushed++;
+            }
+            // Google's links are read-only there, so they never conflict: just take them.
+            if (attChanged) await updateTask(accountId, t.id, { attachments });
           }
         }
       }
@@ -246,12 +279,18 @@ if (process.env.GOOGLE_TASKS_SELFCHECK) {
   eq(statusFromGoogle("needsAction", "done"), "todo");
   eq(listOf("https://www.googleapis.com/tasks/v1/lists/MTIz/tasks/abc", "@default"), "MTIz");
   eq(listOf(undefined, "@default"), "@default");
-  const t = { title: "Ship", status: "todo" as const, due: "2026-12-20", hardDue: null, updatedAt: "2026-12-19T10:00:00.000Z" };
+  const t = { title: "Ship", notes: "", status: "todo" as const, due: "2026-12-20", hardDue: null, updatedAt: "2026-12-19T10:00:00.000Z" };
   eq(decide(t, { title: "Ship", status: "needsAction", due: "2026-12-20T00:00:00.000Z", updated: "2026-12-19T11:00:00.000Z" }), "same");
   eq(decide(t, { title: "Ship it", status: "needsAction", due: "2026-12-20T00:00:00.000Z", updated: "2026-12-19T11:00:00.000Z" }), "pull");
   eq(decide(t, { title: "Ship it", status: "needsAction", due: "2026-12-20T00:00:00.000Z", updated: "2026-12-19T09:00:00.000Z" }), "push");
   eq(decide({ ...t, status: "doing" }, { title: "Ship", status: "completed", due: "2026-12-20T00:00:00.000Z", updated: "2026-12-19T11:00:00.000Z" }), "pull");
   eq(decide({ ...t, due: null, hardDue: "2026-12-20" }, { title: "Ship", status: "needsAction", due: "2026-12-20T00:00:00.000Z", updated: "2026-12-19T09:00:00.000Z" }), "same");
-  eq(googleBody({ title: "x", status: "done", due: null, hardDue: null }), { title: "x", status: "completed", due: null });
+  eq(googleBody({ title: "x", notes: "n", status: "done", due: null, hardDue: null }), { title: "x", notes: "n", status: "completed", due: null });
+  eq(decide(t, { title: "Ship", notes: "more", status: "needsAction", due: "2026-12-20T00:00:00.000Z", updated: "2026-12-19T11:00:00.000Z" }), "pull");
+  const ga = googleAttachments({ links: [{ type: "email", description: "Re: deck", link: "https://mail.google.com/x" }, { type: "generic", link: "javascript:alert(1)" }],
+    assignmentInfo: { driveResourceInfo: { driveFileId: "abc_1" } } });
+  eq(ga, [{ name: "Re: deck", url: "https://mail.google.com/x", from: "google" }, { name: "Google Doc", url: "https://docs.google.com/document/d/abc_1", from: "google" }]);
+  eq(withGoogleAttachments([{ name: "mine.pdf", boardId: "b1", fileId: "f1" }, { name: "old", url: "https://x", from: "google" }], { links: [] }),
+    [{ name: "mine.pdf", boardId: "b1", fileId: "f1" }]);
   console.log("google tasks self-check ok");
 }

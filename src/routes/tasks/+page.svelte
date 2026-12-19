@@ -7,6 +7,7 @@
   import Cell from "#lib/components/cells/Cell.svelte";
   import ColumnHead from "#lib/components/cells/ColumnHead.svelte";
   import AddColumn from "#lib/components/cells/AddColumn.svelte";
+  import Attachments from "#lib/components/cells/Attachments.svelte";
   import { linkedIds, progress, short, type CellCtx } from "#lib/components/cells/meta";
   import { send } from "#lib/components/api";
   import type { Column, FieldValue, Task, TaskStatus } from "#lib/sheets";
@@ -48,7 +49,7 @@
     if (loose.length) out.push({ id: null, name: "Loose", color: "transparent", tasks: loose });
     return out;
   });
-  const span = $derived(8 + columns.length);
+  const span = $derived(10 + columns.length);
 
   const replace = (t: Task) => (tasks = tasks.map((x) => (x.id === t.id ? t : x)));
   const fail = (id: string, e: unknown) => (errors = { ...errors, [id]: e instanceof Error ? e.message : "Couldn't save." });
@@ -134,6 +135,8 @@
           <tr>
             <th class="sh-w"></th>
             <th>Task</th>
+            <th>Description</th>
+            <th>Attachments</th>
             {#each columns as c (c.id)}<th><ColumnHead col={c} onchanged={(n) => onColumn(c.id, n)} /></th>{/each}
             <th class="sh-w"><AddColumn scope="tasks" oncreated={(c) => (columns = [...columns, c])} /></th>
             <th>GitHub · Claude</th>
@@ -169,6 +172,14 @@
                     <button class="sh-x" title="Delete task" onclick={() => removeTask(t)}>×</button>
                   </div>
                   {#if errors[t.id]}<div class="err">{errors[t.id]}</div>{/if}
+                </td>
+                <td class="cf">
+                  <textarea class="desc" rows="1" maxlength="8192" placeholder="—" value={t.notes}
+                    onchange={(e) => { const v = e.currentTarget.value; if (v !== t.notes) patch(t, { notes: v }, { notes: v }); }}></textarea>
+                </td>
+                <td class="cf">
+                  <Attachments value={t.attachments} uploadBoard={t.boardId}
+                    onchange={(attachments) => patch(t, { attachments }, { attachments })} />
                 </td>
                 {#each columns as c (c.id)}
                   <td class="cf">
@@ -241,4 +252,6 @@
   .start { font: 11px var(--mono); border: 1px solid var(--ink); border-radius: 99px; padding: 0 8px; background: var(--ink); color: #fff; cursor: pointer; white-space: nowrap; }
   .start:disabled { opacity: 0.5; }
   .people { min-width: 120px; }
+  .desc { display: block; width: 100%; min-width: 200px; max-height: 9em; border: 0; background: none; resize: none; font: 13px/1.4 var(--ui); color: inherit; padding: 0; field-sizing: content; outline: none; }
+  .desc:focus { background: #fff; box-shadow: 0 0 0 1px var(--rule); }
 </style>
