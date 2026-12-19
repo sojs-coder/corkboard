@@ -1,5 +1,4 @@
-import { denyUnlessSignedIn } from "@/lib/auth";
-import { getStore } from "@/lib/store";
+import { boardAccess } from "@/lib/access";
 import { isId } from "@/lib/validate";
 
 // Shown in the browser; everything else downloads. SVG is left out on
@@ -7,11 +6,11 @@ import { isId } from "@/lib/validate";
 const INLINE = /^(image\/(png|jpeg|gif|webp|avif|heic|heif)|application\/pdf|text\/plain|video\/(mp4|quicktime|webm)|audio\/(mpeg|mp4|wav|webm))$/;
 
 export async function GET(req: Request, ctx: RouteContext<"/api/files/[id]">) {
-  const denied = await denyUnlessSignedIn(req);
-  if (denied) return denied;
+  const access = await boardAccess(req, "read");
+  if (access.denied) return access.denied;
   const { id } = await ctx.params;
   if (!isId(id)) return Response.json({ error: "Bad id" }, { status: 400 });
-  const file = await (await getStore()).getFile(id);
+  const file = await access.store.getFile(id);
   if (!file) return Response.json({ error: "Not found" }, { status: 404 });
   const inline = INLINE.test(file.meta.mime);
   const name = encodeURIComponent(file.meta.name);

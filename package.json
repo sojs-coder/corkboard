@@ -7,7 +7,9 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test:mcp": "node --test --test-concurrency=1 test/mcp.test.mjs"
+    "test:mcp": "node --test --test-concurrency=1 test/mcp.test.mjs",
+    "test:accounts": "node --test --test-concurrency=1 test/accounts.test.mjs",
+    "accounts": "node scripts/accounts.mjs"
   },
   "dependencies": {
     "@fontsource/caveat": "^5.3.1",

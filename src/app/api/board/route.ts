@@ -1,9 +1,8 @@
-import { denyUnlessSignedIn } from "@/lib/auth";
-import { getStore } from "@/lib/store";
+import { boardAccess } from "@/lib/access";
 
 export async function GET(req: Request) {
-  const denied = await denyUnlessSignedIn(req);
-  if (denied) return denied;
-  const board = await (await getStore()).getBoard();
+  const access = await boardAccess(req, "read");
+  if (access.denied) return access.denied;
+  const board = await access.store.getBoard();
   return Response.json(board, { headers: { "Cache-Control": "no-store" } });
 }

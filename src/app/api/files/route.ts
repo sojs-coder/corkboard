@@ -1,12 +1,11 @@
 import { randomUUID } from "crypto";
-import { guardWrite } from "@/lib/auth";
-import { getStore } from "@/lib/store";
+import { boardAccess } from "@/lib/access";
 
 const MAX_BYTES = Number(process.env.MAX_UPLOAD_MB ?? 25) * 1024 * 1024;
 
 export async function POST(req: Request) {
-  const denied = await guardWrite(req);
-  if (denied) return denied;
+  const access = await boardAccess(req, "write");
+  if (access.denied) return access.denied;
   const form = await req.formData().catch(() => null);
   const file = form?.get("file");
   if (!file || typeof file === "string") {
@@ -22,6 +21,6 @@ export async function POST(req: Request) {
     size: file.size,
     createdAt: new Date().toISOString(),
   };
-  await (await getStore()).saveFile(meta, new Uint8Array(await file.arrayBuffer()));
+  await access.store.saveFile(meta, new Uint8Array(await file.arrayBuffer()));
   return Response.json(meta, { status: 201 });
 }

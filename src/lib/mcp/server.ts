@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { getStore } from "../store";
+import type { BoardStore } from "../store/types";
 import { NOTE_COLORS, STRING_COLORS } from "../types";
 import { cleanNewItem, cleanNewLink, isId } from "../validate";
 import {
@@ -61,8 +61,12 @@ async function guarded(fn: () => Promise<CallToolResult>): Promise<CallToolResul
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
-/** One fresh server per HTTP request: no sessions, nothing kept between calls. */
-export function createBoardServer(): McpServer {
+/**
+ * One fresh server per HTTP request: no sessions, nothing kept between calls.
+ * `store` is the only board its tools can reach, chosen by the caller from a
+ * verified credential before the server exists.
+ */
+export function createBoardServer(store: BoardStore): McpServer {
   const server = new McpServer(
     { name: "corkboard", version: "1.0.0" },
     { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: false } } },
@@ -90,7 +94,7 @@ export function createBoardServer(): McpServer {
     },
     ({ query, kinds, limit }) =>
       guarded(async () => {
-        const board = await (await getStore()).getBoard();
+        const board = await store.getBoard();
         const { total, hits } = search(board, query, { kinds, limit });
         return ok(`${hits.length} of ${total} matching items. ${DATA_NOTICE}`, {
           query,
@@ -126,7 +130,7 @@ export function createBoardServer(): McpServer {
     },
     ({ id, max_strings }) =>
       guarded(async () => {
-        const board = await (await getStore()).getBoard();
+        const board = await store.getBoard();
         const item = describe(board, id, max_strings);
         if (!item) return fail(`No item with id ${id}.`);
         return ok(`Item ${id}. ${DATA_NOTICE}`, item);
@@ -165,7 +169,7 @@ export function createBoardServer(): McpServer {
     },
     ({ id, max_hops, max_items, max_edges }) =>
       guarded(async () => {
-        const board = await (await getStore()).getBoard();
+        const board = await store.getBoard();
         const graph = neighborhood(board, id, max_hops, max_items, max_edges);
         if (!graph) return fail(`No item with id ${id}.`);
         return ok(
@@ -219,7 +223,6 @@ export function createBoardServer(): McpServer {
       guarded(async () => {
         const text = composeText(title, body, kind);
         if (typeof text !== "string") return fail(`Not pinned: ${text.error}.`);
-        const store = await getStore();
         const board = await store.getBoard();
         if (near_id && !board.items.some((i) => i.id === near_id)) return fail(`Not pinned: no item with id ${near_id}.`);
         const draft = placeNew(board, randomUUID(), { kind, text, color, nearId: near_id });
@@ -261,7 +264,6 @@ export function createBoardServer(): McpServer {
     ({ from_id, to_id, color }) =>
       guarded(async () => {
         if (from_id === to_id) return fail("Not tied: an item can't be tied to itself.");
-        const store = await getStore();
         const board = await store.getBoard();
         const missing = [from_id, to_id].filter((id) => !board.items.some((i) => i.id === id));
         if (missing.length) return fail(`Not tied: no item with id ${missing.join(" or ")}.`);

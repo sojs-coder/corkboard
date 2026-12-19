@@ -1,5 +1,4 @@
-import { guardWrite } from "@/lib/auth";
-import { getStore } from "@/lib/store";
+import { boardAccess } from "@/lib/access";
 import { Item, Link } from "@/lib/types";
 import { cleanNewItem, cleanNewLink } from "@/lib/validate";
 
@@ -9,13 +8,13 @@ import { cleanNewItem, cleanNewLink } from "@/lib/validate";
  * files are skipped, because an export carries no file contents.
  */
 export async function POST(req: Request) {
-  const denied = await guardWrite(req);
-  if (denied) return denied;
+  const access = await boardAccess(req, "write");
+  if (access.denied) return access.denied;
   const body = (await req.json().catch(() => null)) as { items?: unknown[]; links?: unknown[] } | null;
   if (!body || !Array.isArray(body.items)) {
     return Response.json({ error: "Expected { items, links }" }, { status: 400 });
   }
-  const store = await getStore();
+  const store = access.store;
   const current = await store.getBoard();
   const have = new Set(current.items.map((i) => i.id));
   const items = body.items

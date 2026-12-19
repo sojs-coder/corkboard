@@ -1,3 +1,4 @@
+import { accountsConfig } from "../accounts/config";
 import { starterBoard } from "../seed";
 import { LocalStore } from "./local";
 import { PostgresStore } from "./postgres";
@@ -32,8 +33,10 @@ function create(): BoardStore {
   return new LocalStore(process.env.DATA_DIR ?? "./data");
 }
 
-/** The board store, with the starter board written on first use. */
+/** The shared board store (accounts mode off), with the starter board written on first use. */
 export async function getStore(): Promise<BoardStore> {
+  // The single shared board never serves in accounts mode, even by mistake.
+  if (accountsConfig().mode !== "off") throw new Error("the shared board is disabled in accounts mode");
   if (!g.__boardStore) g.__boardStore = create();
   const s = g.__boardStore;
   if (!g.__boardSeeding) {
