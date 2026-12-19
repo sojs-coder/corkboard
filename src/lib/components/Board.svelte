@@ -29,6 +29,7 @@
     | { t: "pan"; sx: number; sy: number; v0: View; moved: boolean; target: Target }
     | { t: "drag"; id: string; sx: number; sy: number; ix: number; iy: number; moved: boolean; target: Target }
     | { t: "resize"; id: string; sx: number; sy: number; w0: number; h0: number; moved: boolean }
+    | { t: "string"; id: string; sx: number; sy: number }
     | { t: "pinch"; d0: number; mx0: number; my0: number; v0: View };
 
   const MIN_S = 0.12;
@@ -71,6 +72,7 @@
   let selected = $state<string | null>(null);
   let selectedLink = $state<string | null>(null);
   let stringMode = $state.raw<{ from: string | null } | null>(null);
+  let draftString = $state.raw<{ from: string; end: { x: number; y: number }; to?: string } | null>(null);
   let editing = $state<string | null>(null);
   let previewing = $state<{ url: string; name: string } | null>(null);
   let toast = $state<string | null>(null);
@@ -351,11 +353,20 @@
 
   const targetOf = (el: EventTarget | null): Target => {
     const node = el as Element | null;
+    const pin = node?.closest?.<HTMLElement>("[data-pin-id]");
+    if (pin?.dataset.pinId) return { kind: "item", id: pin.dataset.pinId };
     const link = node?.closest?.("[data-link-id]") as HTMLElement | SVGElement | null;
     if (link) return { kind: "link", id: link.getAttribute("data-link-id")! };
     const item = node?.closest?.("[data-item-id]") as HTMLElement | null;
     if (item) return { kind: "item", id: item.dataset.itemId! };
     return { kind: "bg" };
+  };
+
+  const stringTarget = (e: PointerEvent, from: string) => {
+    // Pointer capture keeps events on the viewport, even over another item.
+    const node = document.elementFromPoint(e.clientX, e.clientY);
+    const target = targetOf(node);
+    return container.contains(node) && target.kind === "item" && target.id !== from ? items[target.id] : undefined;
   };
 
   const startPinch = () => {
@@ -382,14 +393,16 @@
 
   const onPointerDown = (e: PointerEvent) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
-    if (editing) return;
+    if (editing || previewing) return;
     container?.setPointerCapture(e.pointerId);
     const p = local(e);
     pointers.set(e.pointerId, p);
     if (pointers.size === 1) {
       const target = targetOf(e.target);
-      const resizeEl = (e.target as Element).closest?.("[data-resize]") as HTMLElement | null;
-      if (resizeEl && target.kind === "item") {
+      const node = e.target as Element;
+      if (target.kind === "item" && !stringMode && node.closest("[data-pin-id]")) {
+        gesture = { t: "string", id: target.id, sx: p.x, sy: p.y };
+      } else if (target.kind === "item" && node.closest("[data-resize]")) {
         const it = items[target.id];
         gesture = { t: "resize", id: target.id, sx: p.x, sy: p.y, w0: it.w, h0: it.h, moved: false };
       } else if (target.kind === "item" && !stringMode) {
@@ -400,6 +413,7 @@
       }
     } else if (pointers.size === 2) {
       finishDrag(gesture);
+      draftString = null;
       startPinch();
     }
   };
@@ -409,6 +423,13 @@
     const p = local(e);
     pointers.set(e.pointerId, p);
     const g = gesture;
+    if (g.t === "string") {
+      if (!draftString && Math.hypot(p.x - g.sx, p.y - g.sy) < TAP_SLOP) return;
+      const to = stringTarget(e, g.id);
+      const end = to ? pinPoint(to) : { x: (p.x - view.x) / view.s, y: (p.y - view.y) / view.s };
+      draftString = { from: g.id, to: to?.id, end };
+      return;
+    }
     if (g.t === "pinch" && pointers.size >= 2) {
       const [a, b] = Array.from(pointers.values());
       const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
@@ -463,6 +484,19 @@
     }
     if (pointers.size > 0) return;
     gesture = { t: "none" };
+    if (g.t === "string") {
+      const p = local(e);
+      const dragged = draftString || Math.hypot(p.x - g.sx, p.y - g.sy) >= TAP_SLOP;
+      draftString = null;
+      if (e.type !== "pointerup") return;
+      if (dragged) {
+        const to = stringTarget(e, g.id);
+        if (to) addLink(g.id, to.id);
+      } else {
+        onTap({ kind: "item", id: g.id });
+      }
+      return;
+    }
     if (g.t === "drag" || g.t === "resize") finishDrag(g);
     if ((g.t === "drag" || g.t === "pan") && !g.moved && e.type === "pointerup") onTap(g.target);
   };
@@ -506,6 +540,8 @@
     if (tag === "INPUT" || tag === "TEXTAREA") return;
     if (e.key !== "Escape" && (tag === "BUTTON" || tag === "A")) return;
     if (e.key === "Escape") {
+      if (gesture.t === "string") gesture = { t: "none" };
+      draftString = null;
       stringMode = null;
       selected = null;
       selectedLink = null;
@@ -575,7 +611,7 @@
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     bind:this={container}
-    class="viewport{stringMode ? ' stringing' : ''}"
+    class="viewport{stringMode || draftString ? ' stringing' : ''}"
     style:background-size="{corkSize}px {corkSize}px, {corkSize * 3}px {corkSize * 3}px"
     style:background-position="{bx}px {by}px, {bx}px {by}px"
     style:visibility={ready ? "visible" : "hidden"}
@@ -583,25 +619,40 @@
     onpointermove={onPointerMove}
     onpointerup={onPointerUp}
     onpointercancel={onPointerUp}
+    onlostpointercapture={onPointerUp}
     ondragover={(e) => e.preventDefault()}
     ondrop={onDrop}
   >
-    <div class="world" style:transform="translate3d({view.x}px, {view.y}px, 0) scale({view.s})">
+    <div class="world" style:transform="translate3d({view.x}px, {view.y}px, 0) scale({view.s})" style:--pin-hit="{Math.min(56, 24 / view.s)}px">
       <div class="layer-items">
         {#each sorted as it (it.id)}
           <ItemView
             item={it}
             selected={it.id === selected}
-            stringFrom={stringMode?.from === it.id}
+            stringFrom={(draftString?.from ?? stringMode?.from) === it.id}
             {fileBase}
           />
         {/each}
       </div>
-      <Strings {items} {links} {selectedLink} />
+      <Strings {items} {links} {selectedLink} draft={draftString} />
       <div class="layer-pins">
         {#each sorted as it (it.id)}
           {@const p = pinPoint(it)}
-          <span class="pin pin-{it.pin}" style:left="{p.x}px" style:top="{p.y}px"></span>
+          <button
+            type="button"
+            class="pin pin-{it.pin}"
+            class:pin-target={draftString?.to === it.id}
+            data-pin-id={it.id}
+            aria-label="String from pin: {it.text.split('\n', 1)[0].slice(0, 80) || it.fileName || 'Untitled'}"
+            aria-pressed={stringMode?.from === it.id}
+            style:left="{p.x}px"
+            style:top="{p.y}px"
+            onclick={(e) => {
+              if (e.detail !== 0) return;
+              stringMode ??= { from: null };
+              onTap({ kind: "item", id: it.id });
+            }}
+          ></button>
         {/each}
       </div>
     </div>

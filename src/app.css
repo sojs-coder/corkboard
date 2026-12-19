@@ -247,6 +247,10 @@ button,
 
 .pin {
   position: absolute;
+  pointer-events: auto;
+  cursor: crosshair;
+  border: 0;
+  padding: 0;
   width: 22px;
   height: 22px;
   margin: -11px 0 0 -11px;
@@ -254,6 +258,23 @@ button,
   box-shadow:
     2px 4px 3px rgba(0, 0, 0, 0.45),
     inset -2px -3px 4px rgba(0, 0, 0, 0.3);
+}
+
+.pin:focus-visible,
+.pin-target {
+  outline: 3px solid white;
+  outline-offset: 3px;
+}
+
+@media (pointer: coarse) {
+  .pin::before {
+    content: "";
+    position: absolute;
+    inset: 50% auto auto 50%;
+    width: max(22px, var(--pin-hit));
+    height: max(22px, var(--pin-hit));
+    transform: translate(-50%, -50%);
+  }
 }
 
 .pin::after {
@@ -289,6 +310,10 @@ button,
 .string-on {
   stroke-width: 4.5;
   filter: drop-shadow(0 0 3px rgba(255, 255, 255, 0.9));
+}
+
+.string-draft {
+  opacity: 0.8;
 }
 
 .string-shadow {

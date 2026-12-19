@@ -13,10 +13,12 @@
     items,
     links,
     selectedLink,
+    draft,
   }: {
     items: Record<string, Item>;
     links: Link[];
     selectedLink: string | null;
+    draft: { from: string; end: { x: number; y: number } } | null;
   } = $props();
 </script>
 
@@ -33,4 +35,7 @@
       </g>
     {/if}
   {/each}
+  {#if draft && items[draft.from]}
+    <path d={sagPath(pinPoint(items[draft.from]), draft.end)} class="string string-draft" style:stroke={STROKE.red} />
+  {/if}
 </svg>
