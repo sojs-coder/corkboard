@@ -11,15 +11,19 @@ are stored in your database, behind a password.
 
 ```bash
 npm install
-npm run dev          # http://localhost:3000, open with no password
+npm run dev          # http://localhost:5173, open with no password
 ```
 
 With no settings it keeps the board in `./data` (a JSON file and an uploads
 folder, ignored by git) and starts empty.
 
+It is a SvelteKit app built with Vite. `npm run build` builds it,
+`npm start` runs the build (`node server.js`; `PORT` and `HOST` choose where it
+listens, default `0.0.0.0:3000`), and `npm run check` type-checks it.
+
 ## Settings
 
-Copy `.env.example` to `.env.local` and fill in what you need.
+Set these as environment variables (in your shell, or on the host).
 
 | Setting | What it does |
 | --- | --- |

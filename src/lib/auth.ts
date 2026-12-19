@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "crypto";
-import { cookies } from "next/headers";
+import { getRequestEvent } from "$app/server";
 
 export const SESSION_COOKIE = "cb_session";
 const MAX_AGE = 60 * 60 * 24 * 30; // 30 days
@@ -54,11 +54,11 @@ export function checkPassword(attempt: string): boolean {
 }
 
 export async function isSignedIn(): Promise<boolean> {
+  const { cookies } = getRequestEvent();
   const mode = authMode();
   if (mode === "open") return true;
   if (mode === "misconfigured") return false;
-  const jar = await cookies();
-  return validSession(jar.get(SESSION_COOKIE)?.value);
+  return validSession(cookies.get(SESSION_COOKIE));
 }
 
 export const sessionCookie = {

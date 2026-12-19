@@ -14,7 +14,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { createServer } from "node:net";
-import { join } from "node:path";
 import pg from "pg";
 
 const require = createRequire(import.meta.url);
@@ -51,8 +50,8 @@ const port = await new Promise((resolve) => {
 const base = `http://127.0.0.1:${port}`;
 
 async function start(env) {
-  const child = spawn(join("node_modules", ".bin", "next"), ["start", "-p", String(port), "-H", "127.0.0.1"], {
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", COOKIE_SECURE: "false", DATABASE_URL: dbUrl, ...env },
+  const child = spawn(process.execPath, ["server.js"], {
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(port), HOST: "127.0.0.1", COOKIE_SECURE: "false", DATABASE_URL: dbUrl, ...env },
     stdio: "ignore",
     detached: true,
   });

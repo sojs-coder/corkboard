@@ -1,4 +1,4 @@
-import { FileMeta } from "./types";
+import type { FileMeta } from "./types";
 
 // Shown in the browser; everything else downloads. SVG is left out on
 // purpose because it can carry scripts.

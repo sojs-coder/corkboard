@@ -1,8 +1,8 @@
 import { promises as fs } from "fs";
 import path from "path";
-import { Board, FileMeta, Item, Link } from "../types";
+import type { Board, FileMeta, Item, Link } from "../types";
 import { isId } from "../validate";
-import { BoardStore } from "./types";
+import type { BoardStore } from "./types";
 
 interface Doc {
   seeded: boolean;

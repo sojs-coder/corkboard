@@ -1,6 +1,6 @@
 import { Pool } from "pg";
-import { Board, FileMeta, Item, Link } from "../types";
-import { BoardStore } from "./types";
+import type { Board, FileMeta, Item, Link } from "../types";
+import type { BoardStore } from "./types";
 
 const SCHEMA = `
 create table if not exists board_items (

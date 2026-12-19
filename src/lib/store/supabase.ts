@@ -1,6 +1,6 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
-import { Board, FileMeta, Item, Link } from "../types";
-import { BoardStore } from "./types";
+import type { Board, FileMeta, Item, Link } from "../types";
+import type { BoardStore } from "./types";
 
 const BUCKET = "board-files";
 

@@ -1,0 +1,720 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import {
+    type Board as BoardData,
+    type Item,
+    type ItemKind,
+    type Link,
+    NOTE_COLORS,
+    PIN_COLORS,
+  } from "#lib/types";
+  import ItemView from "./ItemView.svelte";
+  import Strings from "./Strings.svelte";
+  import EditDialog from "./EditDialog.svelte";
+  import { pinPoint } from "./geometry";
+  import { api, newId } from "./api";
+  import { firstUrl } from "./text";
+
+  interface View {
+    x: number;
+    y: number;
+    s: number;
+  }
+
+  type Target = { kind: "item"; id: string } | { kind: "link"; id: string } | { kind: "bg" };
+
+  type Gesture =
+    | { t: "none" }
+    | { t: "pan"; sx: number; sy: number; v0: View; moved: boolean; target: Target }
+    | { t: "drag"; id: string; sx: number; sy: number; ix: number; iy: number; moved: boolean; target: Target }
+    | { t: "resize"; id: string; sx: number; sy: number; w0: number; h0: number; moved: boolean }
+    | { t: "pinch"; d0: number; mx0: number; my0: number; v0: View };
+
+  const MIN_S = 0.12;
+  const MAX_S = 3;
+  const TAP_SLOP = 6;
+  const clampS = (s: number) => Math.min(MAX_S, Math.max(MIN_S, s));
+  const tilt = () => Math.round((Math.random() * 6 - 3) * 10) / 10;
+
+  let {
+    initial,
+    canSignOut = false,
+    accountLink = false,
+    fileBase = "/api/files",
+  }: {
+    initial: BoardData;
+    canSignOut?: boolean;
+    accountLink?: boolean;
+    /** Where uploads are downloaded from: /api/files, or /api/v2/files in accounts mode. */
+    fileBase?: string;
+  } = $props();
+
+  // Items, links and view are replaced wholesale on every change (never mutated),
+  // so $state.raw keeps them cheap and gives children a fresh object per change.
+  // svelte-ignore state_referenced_locally
+  let items = $state.raw<Record<string, Item>>(Object.fromEntries(initial.items.map((i) => [i.id, i])));
+  // svelte-ignore state_referenced_locally
+  let links = $state.raw<Link[]>(initial.links);
+  let view = $state.raw<View>({ x: 0, y: 0, s: 0.5 });
+  let selected = $state<string | null>(null);
+  let selectedLink = $state<string | null>(null);
+  let stringMode = $state.raw<{ from: string | null } | null>(null);
+  let editing = $state<string | null>(null);
+  let toast = $state<string | null>(null);
+  let ready = $state(false);
+
+  let container: HTMLDivElement;
+  const pointers = new Map<number, { x: number; y: number }>();
+  let gesture: Gesture = { t: "none" };
+  let lastTap: { key: string; t: number } | null = null;
+  let photoInput: HTMLInputElement;
+  let fileInput: HTMLInputElement;
+  let importInput: HTMLInputElement;
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Svelte state is read live, so these need no ref mirror as in React.
+  const updateView = (v: View) => {
+    view = v;
+  };
+  const updateItems = (fn: (cur: Record<string, Item>) => Record<string, Item>) => {
+    items = fn(items);
+  };
+
+  const say = (msg: string) => {
+    toast = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = null), 3200);
+  };
+
+  const save = (p: Promise<unknown>) => p.catch(() => say("Couldn't save that change. Check your connection."));
+
+  // ---------- view ----------
+
+  const fit = () => {
+    const el = container;
+    const list = Object.values(items);
+    if (!el) return;
+    const vw = el.clientWidth;
+    const vh = el.clientHeight - 90; // leave room for the toolbar
+    if (list.length === 0) {
+      updateView({ x: vw / 2, y: vh / 2, s: 1 });
+      return;
+    }
+    const minX = Math.min(...list.map((i) => i.x));
+    const minY = Math.min(...list.map((i) => i.y));
+    const maxX = Math.max(...list.map((i) => i.x + i.w));
+    const maxY = Math.max(...list.map((i) => i.y + i.h));
+    const pad = 40;
+    const s = clampS(Math.min(1, (vw - pad * 2) / (maxX - minX), (vh - pad * 2) / (maxY - minY)));
+    updateView({
+      x: (vw - (maxX - minX) * s) / 2 - minX * s,
+      y: pad + (vh - pad * 2 - (maxY - minY) * s) / 2 - minY * s + 10,
+      s,
+    });
+  };
+
+  const zoomAt = (cx: number, cy: number, factor: number) => {
+    const v = view;
+    const s = clampS(v.s * factor);
+    const wx = (cx - v.x) / v.s;
+    const wy = (cy - v.y) / v.s;
+    updateView({ x: cx - wx * s, y: cy - wy * s, s });
+  };
+
+  onMount(() => {
+    const saved = localStorage.getItem("cb-view");
+    let restored = false;
+    if (saved) {
+      try {
+        const v = JSON.parse(saved) as View;
+        if ([v.x, v.y, v.s].every(Number.isFinite)) {
+          updateView({ x: v.x, y: v.y, s: clampS(v.s) });
+          restored = true;
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!restored) fit();
+    ready = true;
+  });
+
+  $effect(() => {
+    if (!ready) return;
+    const v = view;
+    const t = setTimeout(() => localStorage.setItem("cb-view", JSON.stringify(v)), 300);
+    return () => clearTimeout(t);
+  });
+
+  // Wheel: pinch on a trackpad (ctrl) or ctrl+wheel zooms, plain scroll pans.
+  onMount(() => {
+    const el = container;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      if (e.ctrlKey || e.metaKey) {
+        zoomAt(e.clientX - rect.left, e.clientY - rect.top, Math.exp(-e.deltaY * 0.01));
+      } else {
+        const v = view;
+        updateView({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY });
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    // Safari's own page zoom would fight our pinch.
+    const stop = (e: Event) => e.preventDefault();
+    document.addEventListener("gesturestart", stop);
+    document.addEventListener("gesturechange", stop);
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+      document.removeEventListener("gesturestart", stop);
+      document.removeEventListener("gesturechange", stop);
+    };
+  });
+
+  // Pick up changes made on another device when you come back to the tab.
+  onMount(() => {
+    const onVisible = async () => {
+      if (document.visibilityState !== "visible" || gesture.t !== "none") return;
+      try {
+        const board = (await api("GET", "/api/board")) as BoardData;
+        updateItems(() => Object.fromEntries(board.items.map((i) => [i.id, i])));
+        links = board.links;
+      } catch {
+        /* offline: keep what we have */
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  });
+
+  // ---------- item changes ----------
+
+  const maxZ = () => Math.max(0, ...Object.values(items).map((i) => i.z));
+
+  const patchLocal = (id: string, patch: Partial<Item>) =>
+    updateItems((cur) => (cur[id] ? { ...cur, [id]: { ...cur[id], ...patch } } : cur));
+
+  const patchItem = (id: string, patch: Partial<Item>) => {
+    patchLocal(id, patch);
+    save(api("PATCH", `/api/items/${id}`, patch));
+  };
+
+  const addItem = (item: Item, edit = false) => {
+    updateItems((cur) => ({ ...cur, [item.id]: item }));
+    selected = item.id;
+    selectedLink = null;
+    save(api("POST", "/api/items", item));
+    if (edit) editing = item.id;
+  };
+
+  const deleteItem = (id: string) => {
+    updateItems((cur) => {
+      const next = { ...cur };
+      delete next[id];
+      return next;
+    });
+    links = links.filter((l) => l.from !== id && l.to !== id);
+    selected = null;
+    save(api("DELETE", `/api/items/${id}`));
+  };
+
+  const addLink = (from: string, to: string) => {
+    const exists = links.some((l) => (l.from === from && l.to === to) || (l.from === to && l.to === from));
+    if (exists) {
+      say("Those two are already tied together.");
+      return;
+    }
+    const link: Link = { id: newId(), from, to, color: "red" };
+    links = [...links, link];
+    save(api("POST", "/api/links", link));
+  };
+
+  const deleteLink = (id: string) => {
+    links = links.filter((l) => l.id !== id);
+    selectedLink = null;
+    save(api("DELETE", `/api/links/${id}`));
+  };
+
+  /** Middle of what's on screen, in board coordinates. */
+  const screenCenter = () => {
+    const el = container;
+    const v = view;
+    return {
+      x: (el.clientWidth / 2 - v.x) / v.s,
+      y: (el.clientHeight / 2 - 40 - v.y) / v.s,
+    };
+  };
+
+  const newItem = (kind: ItemKind, extra: Partial<Item>, at?: { x: number; y: number }): Item => {
+    const w = extra.w ?? 190;
+    const h = extra.h ?? 180;
+    // A little scatter so new things don't land exactly on top of each other.
+    const c =
+      at ??
+      (() => {
+        const m = screenCenter();
+        return { x: m.x + (Math.random() - 0.5) * 120, y: m.y + (Math.random() - 0.5) * 80 };
+      })();
+    return {
+      id: newId(),
+      kind,
+      x: Math.round(c.x - w / 2),
+      y: Math.round(c.y - h / 2),
+      w,
+      h,
+      rot: tilt(),
+      z: maxZ() + 1,
+      color: "yellow",
+      pin: PIN_COLORS[Math.floor(Math.random() * 4)],
+      text: "",
+      updatedAt: new Date().toISOString(),
+      ...extra,
+    };
+  };
+
+  const addNote = () => addItem(newItem("note", {}), true);
+  const addCard = () =>
+    addItem(newItem("card", { w: 250, h: 130, color: "white", pin: "red", rot: tilt() / 2 }), true);
+
+  const upload = async (file: File, at?: { x: number; y: number }) => {
+    say(`Pinning ${file.name}…`);
+    const fd = new FormData();
+    fd.append("file", file);
+    let meta: { id: string; name: string; mime: string };
+    try {
+      const res = await fetch("/api/files", { method: "POST", body: fd });
+      if (res.status === 401) {
+        window.location.href = "/login";
+        return;
+      }
+      if (!res.ok) throw new Error(String(res.status));
+      meta = await res.json();
+    } catch {
+      say(`Couldn't upload ${file.name}.`);
+      return;
+    }
+    let size: { w: number; h: number } | null = null;
+    if (file.type.startsWith("image/")) {
+      size = await new Promise((resolve) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        img.onload = () => {
+          resolve({ w: img.naturalWidth, h: img.naturalHeight });
+          URL.revokeObjectURL(url);
+        };
+        img.onerror = () => {
+          resolve(null);
+          URL.revokeObjectURL(url);
+        };
+        img.src = url;
+      });
+    }
+    const common = { fileId: meta.id, fileName: meta.name, mime: meta.mime, color: "white" as const };
+    if (size) {
+      const imgW = 220;
+      const imgH = Math.round(Math.min(330, Math.max(120, (imgW * size.h) / size.w)));
+      addItem(newItem("photo", { ...common, w: 240, h: 10 + imgH + 46, text: "" }, at));
+    } else {
+      addItem(newItem("file", { ...common, w: 210, h: 150, text: meta.name.replace(/\.[^.]+$/, "") }, at));
+    }
+    say(`Pinned ${file.name}.`);
+  };
+
+  const onFiles = (list: FileList | null) => {
+    if (!list) return;
+    const c = screenCenter();
+    Array.from(list).forEach((f, i) => upload(f, { x: c.x + i * 30, y: c.y + i * 30 }));
+  };
+
+  // ---------- pointer gestures ----------
+
+  const local = (e: { clientX: number; clientY: number }) => {
+    const r = container.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+
+  const targetOf = (el: EventTarget | null): Target => {
+    const node = el as Element | null;
+    const link = node?.closest?.("[data-link-id]") as HTMLElement | SVGElement | null;
+    if (link) return { kind: "link", id: link.getAttribute("data-link-id")! };
+    const item = node?.closest?.("[data-item-id]") as HTMLElement | null;
+    if (item) return { kind: "item", id: item.dataset.itemId! };
+    return { kind: "bg" };
+  };
+
+  const startPinch = () => {
+    const [a, b] = Array.from(pointers.values());
+    gesture = {
+      t: "pinch",
+      d0: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+      mx0: (a.x + b.x) / 2,
+      my0: (a.y + b.y) / 2,
+      v0: view,
+    };
+  };
+
+  const finishDrag = (g: Gesture) => {
+    if (g.t === "drag" && g.moved) {
+      const it = items[g.id];
+      if (it) save(api("PATCH", `/api/items/${g.id}`, { x: it.x, y: it.y, z: it.z }));
+    }
+    if (g.t === "resize" && g.moved) {
+      const it = items[g.id];
+      if (it) save(api("PATCH", `/api/items/${g.id}`, { w: it.w, h: it.h }));
+    }
+  };
+
+  const onPointerDown = (e: PointerEvent) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (editing) return;
+    container?.setPointerCapture(e.pointerId);
+    const p = local(e);
+    pointers.set(e.pointerId, p);
+    if (pointers.size === 1) {
+      const target = targetOf(e.target);
+      const resizeEl = (e.target as Element).closest?.("[data-resize]") as HTMLElement | null;
+      if (resizeEl && target.kind === "item") {
+        const it = items[target.id];
+        gesture = { t: "resize", id: target.id, sx: p.x, sy: p.y, w0: it.w, h0: it.h, moved: false };
+      } else if (target.kind === "item" && !stringMode) {
+        const it = items[target.id];
+        gesture = { t: "drag", id: target.id, sx: p.x, sy: p.y, ix: it.x, iy: it.y, moved: false, target };
+      } else {
+        gesture = { t: "pan", sx: p.x, sy: p.y, v0: view, moved: false, target };
+      }
+    } else if (pointers.size === 2) {
+      finishDrag(gesture);
+      startPinch();
+    }
+  };
+
+  const onPointerMove = (e: PointerEvent) => {
+    if (!pointers.has(e.pointerId)) return;
+    const p = local(e);
+    pointers.set(e.pointerId, p);
+    const g = gesture;
+    if (g.t === "pinch" && pointers.size >= 2) {
+      const [a, b] = Array.from(pointers.values());
+      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const s = clampS((g.v0.s * d) / g.d0);
+      const wx = (g.mx0 - g.v0.x) / g.v0.s;
+      const wy = (g.my0 - g.v0.y) / g.v0.s;
+      updateView({ x: mx - wx * s, y: my - wy * s, s });
+      return;
+    }
+    if (g.t === "pan" || g.t === "drag" || g.t === "resize") {
+      const dx = p.x - g.sx;
+      const dy = p.y - g.sy;
+      if (!g.moved && Math.hypot(dx, dy) < TAP_SLOP) return;
+      if (g.t === "pan") {
+        g.moved = true;
+        updateView({ ...g.v0, x: g.v0.x + dx, y: g.v0.y + dy });
+      } else if (g.t === "drag") {
+        const s = view.s;
+        if (!g.moved) {
+          g.moved = true;
+          selected = g.id;
+          selectedLink = null;
+          patchLocal(g.id, { z: maxZ() + 1 });
+        }
+        patchLocal(g.id, { x: Math.round(g.ix + dx / s), y: Math.round(g.iy + dy / s) });
+      } else {
+        g.moved = true;
+        const s = view.s;
+        const it = items[g.id];
+        const w = Math.max(110, Math.round(g.w0 + dx / s));
+        let h = Math.max(90, Math.round(g.h0 + dy / s));
+        if (it?.kind === "photo") h = Math.round((g.h0 - 56) * (w / g.w0) + 56);
+        patchLocal(g.id, { w, h });
+      }
+    }
+  };
+
+  const onPointerUp = (e: PointerEvent) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.delete(e.pointerId);
+    const g = gesture;
+    if (g.t === "pinch") {
+      if (pointers.size === 1) {
+        const [rest] = Array.from(pointers.values());
+        gesture = { t: "pan", sx: rest.x, sy: rest.y, v0: view, moved: true, target: { kind: "bg" } };
+      } else if (pointers.size === 0) {
+        gesture = { t: "none" };
+      }
+      return;
+    }
+    if (pointers.size > 0) return;
+    gesture = { t: "none" };
+    if (g.t === "drag" || g.t === "resize") finishDrag(g);
+    if ((g.t === "drag" || g.t === "pan") && !g.moved && e.type === "pointerup") onTap(g.target);
+  };
+
+  const onTap = (target: Target) => {
+    const key = target.kind === "bg" ? "bg" : `${target.kind}:${target.id}`;
+    const now = Date.now();
+    const double = lastTap?.key === key && now - lastTap.t < 350;
+    lastTap = { key, t: now };
+
+    if (stringMode) {
+      if (target.kind !== "item") return;
+      if (!stringMode.from) {
+        stringMode = { from: target.id };
+        selected = target.id;
+      } else if (stringMode.from !== target.id) {
+        addLink(stringMode.from, target.id);
+        stringMode = null;
+        selected = target.id;
+      }
+      return;
+    }
+    if (target.kind === "item") {
+      selected = target.id;
+      selectedLink = null;
+      if (double) editing = target.id;
+    } else if (target.kind === "link") {
+      selectedLink = target.id;
+      selected = null;
+    } else {
+      selected = null;
+      selectedLink = null;
+    }
+  };
+
+  // ---------- keyboard ----------
+
+  const onKey = (e: KeyboardEvent) => {
+    if (editing) return;
+    const tag = (e.target as HTMLElement)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.key === "Escape") {
+      stringMode = null;
+      selected = null;
+      selectedLink = null;
+    } else if (e.key === "Delete" || e.key === "Backspace") {
+      if (selected) deleteItem(selected);
+      else if (selectedLink) deleteLink(selectedLink);
+    } else if (e.key === "Enter" && selected) {
+      e.preventDefault();
+      editing = selected;
+    }
+  };
+
+  // ---------- drop files from the desktop ----------
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    const v = view;
+    const p = local(e);
+    const at = { x: (p.x - v.x) / v.s, y: (p.y - v.y) / v.s };
+    Array.from(e.dataTransfer?.files ?? []).forEach((f, i) => upload(f, { x: at.x + i * 30, y: at.y + i * 30 }));
+  };
+
+  // ---------- render ----------
+
+  const sorted = $derived(Object.values(items).sort((a, b) => a.z - b.z));
+  const sel = $derived(selected ? (items[selected] ?? null) : null);
+  // Whole pixels, so the cork tiles meet without hairline seams.
+  const corkSize = $derived(Math.max(8, Math.round(520 * view.s)));
+  const bx = $derived(Math.round(view.x));
+  const by = $derived(Math.round(view.y));
+
+  const importBoard = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const res = (await api("POST", "/api/import", data)) as { added: { items: number; links: number } };
+      const board = (await api("GET", "/api/board")) as BoardData;
+      updateItems(() => Object.fromEntries(board.items.map((i) => [i.id, i])));
+      links = board.links;
+      say(`Added ${res.added.items} things and ${res.added.links} strings.`);
+      setTimeout(fit, 50);
+    } catch {
+      say("That file couldn't be imported.");
+    }
+  };
+
+  const exportBoard = () => {
+    const blob = new Blob([JSON.stringify({ items: Object.values(items), links }, null, 1)], {
+      type: "application/json",
+    });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `corkboard-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
+  const signOut = async () => {
+    await fetch("/api/logout", { method: "POST" }).catch(() => null);
+    window.location.href = "/login";
+  };
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<div class="app">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <div
+    bind:this={container}
+    class="viewport{stringMode ? ' stringing' : ''}"
+    style:background-size="{corkSize}px {corkSize}px, {corkSize * 3}px {corkSize * 3}px"
+    style:background-position="{bx}px {by}px, {bx}px {by}px"
+    style:visibility={ready ? "visible" : "hidden"}
+    onpointerdown={onPointerDown}
+    onpointermove={onPointerMove}
+    onpointerup={onPointerUp}
+    onpointercancel={onPointerUp}
+    ondragover={(e) => e.preventDefault()}
+    ondrop={onDrop}
+  >
+    <div class="world" style:transform="translate3d({view.x}px, {view.y}px, 0) scale({view.s})">
+      <div class="layer-items">
+        {#each sorted as it (it.id)}
+          <ItemView
+            item={it}
+            selected={it.id === selected}
+            stringFrom={stringMode?.from === it.id}
+            {fileBase}
+          />
+        {/each}
+      </div>
+      <Strings {items} {links} {selectedLink} />
+      <div class="layer-pins">
+        {#each sorted as it (it.id)}
+          {@const p = pinPoint(it)}
+          <span class="pin pin-{it.pin}" style:left="{p.x}px" style:top="{p.y}px"></span>
+        {/each}
+      </div>
+    </div>
+  </div>
+  <div class="frame" aria-hidden="true"></div>
+
+  <div class="topbar" hidden={!!stringMode}>
+    <button class="chip" onclick={fit} title="Show everything">Fit</button>
+    <button class="chip" onclick={() => importInput?.click()} title="Add notes from a board file">Import</button>
+    <button class="chip" onclick={exportBoard} title="Download the board as a file">Export</button>
+    {#if accountLink}
+      <a class="chip" href="/account" title="MCP credentials and invites">Account</a>
+    {/if}
+    {#if canSignOut}
+      <button class="chip" onclick={signOut}>Sign out</button>
+    {/if}
+  </div>
+
+  {#if stringMode}
+    <div class="hint">
+      <span>{stringMode.from ? "Now tap where the string goes" : "Tap the first thing to tie"}</span>
+      <button onclick={() => (stringMode = null)}>Cancel</button>
+    </div>
+  {/if}
+
+  {#if toast}
+    <div class="toast">{toast}</div>
+  {/if}
+
+  {#if (sel || selectedLink) && !stringMode}
+    <div class="actions">
+      {#if sel}
+        {@const url = sel.fileId ? null : firstUrl(sel.text)}
+        <button onclick={() => (editing = sel.id)}>Edit</button>
+        {#if sel.kind === "note"}
+          <button
+            onclick={() =>
+              patchItem(sel.id, {
+                color: NOTE_COLORS[(NOTE_COLORS.indexOf(sel.color) + 1) % NOTE_COLORS.length],
+              })}
+          >
+            Color
+          </button>
+        {/if}
+        <button
+          onclick={() =>
+            patchItem(sel.id, { pin: PIN_COLORS[(PIN_COLORS.indexOf(sel.pin) + 1) % PIN_COLORS.length] })}
+        >
+          Pin
+        </button>
+        <button onclick={() => (stringMode = { from: sel.id })}>String</button>
+        {#if url}
+          <a class="button" href={url} target="_blank" rel="noreferrer noopener">Open link</a>
+        {/if}
+        {#if sel.fileId}
+          <a class="button" href="{fileBase}/{sel.fileId}" target="_blank" rel="noreferrer">Open</a>
+        {/if}
+        <button class="danger" onclick={() => deleteItem(sel.id)}>Remove</button>
+      {/if}
+      {#if selectedLink}
+        {@const linkId = selectedLink}
+        <button class="danger" onclick={() => deleteLink(linkId)}>Cut string</button>
+      {/if}
+    </div>
+  {/if}
+
+  <nav class="toolbar" aria-label="Add to the board">
+    <button onclick={addNote}>
+      <i class="ico ico-note"></i>
+      Note
+    </button>
+    <button onclick={addCard}>
+      <i class="ico ico-card"></i>
+      Card
+    </button>
+    <button onclick={() => photoInput?.click()}>
+      <i class="ico ico-photo"></i>
+      Photo
+    </button>
+    <button onclick={() => fileInput?.click()}>
+      <i class="ico ico-file"></i>
+      File
+    </button>
+    <button class={stringMode ? "on" : ""} onclick={() => (stringMode = stringMode ? null : { from: selected })}>
+      <i class="ico ico-string"></i>
+      String
+    </button>
+  </nav>
+
+  <input
+    bind:this={photoInput}
+    type="file"
+    accept="image/*"
+    multiple
+    hidden
+    onchange={(e) => {
+      onFiles(e.currentTarget.files);
+      e.currentTarget.value = "";
+    }}
+  />
+  <input
+    bind:this={importInput}
+    type="file"
+    accept="application/json,.json"
+    hidden
+    onchange={(e) => {
+      importBoard(e.currentTarget.files?.[0]);
+      e.currentTarget.value = "";
+    }}
+  />
+  <input
+    bind:this={fileInput}
+    type="file"
+    multiple
+    hidden
+    onchange={(e) => {
+      onFiles(e.currentTarget.files);
+      e.currentTarget.value = "";
+    }}
+  />
+
+  {#if editing && items[editing]}
+    {@const id = editing}
+    <EditDialog
+      item={items[id]}
+      onCancel={() => (editing = null)}
+      onSave={(patch) => {
+        patchItem(id, patch);
+        editing = null;
+      }}
+    />
+  {/if}
+</div>

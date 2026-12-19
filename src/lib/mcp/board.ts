@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { Board, Item, Link, NOTE_COLORS, NoteColor, PIN_COLORS, PinColor } from "../types";
+import { type Board, type Item, type Link, NOTE_COLORS, type NoteColor, PIN_COLORS, type PinColor } from "../types";
 import { MAX_TEXT } from "../validate";
 
 /**

@@ -1,4 +1,4 @@
-// Integration test for /api/mcp against real Next servers and a disposable
+// Integration test for /api/mcp against real SvelteKit servers and a disposable
 // local board. Uses only generated synthetic notes. Run `npm run build` first.
 //   npm run test:mcp
 import { test, before, after } from "node:test";
@@ -67,18 +67,24 @@ const servers = [];
 async function startServer({ dev = false, env = {} }) {
   const port = await freePort();
   const dataDir = mkdtempSync(join(tmpdir(), "corkboard-mcp-test-"));
-  const child = spawn(join("node_modules", ".bin", "next"), [dev ? "dev" : "start", "-p", String(port), "-H", "127.0.0.1"], {
+  // Production is what `npm start` runs (server.js over the build); dev is the
+  // Vite dev server, where NODE_ENV is not "production".
+  const args = dev
+    ? [join("node_modules", "vite", "bin", "vite.js"), "dev", "--port", String(port), "--host", "127.0.0.1", "--strictPort"]
+    : ["server.js"];
+  const child = spawn(process.execPath, args, {
     env: {
       PATH: process.env.PATH,
       HOME: process.env.HOME,
-      NEXT_TELEMETRY_DISABLED: "1",
+      PORT: String(port),
+      HOST: "127.0.0.1",
       DATA_DIR: dataDir,
       BOARD_BACKEND: "local",
       SEED_JSON: JSON.stringify(FIXTURE),
       ...env,
     },
     stdio: ["ignore", "pipe", "pipe"],
-    detached: true, // own process group, so teardown stops next-server too
+    detached: true, // own process group, so teardown stops the whole server too
   });
   const s = { url: `http://127.0.0.1:${port}`, child, dataDir, log: "" };
   child.stdout.on("data", (d) => (s.log += d));
@@ -109,7 +115,9 @@ after(() => {
   for (const s of servers) {
     try {
       process.kill(-s.child.pid, "SIGTERM");
-    } catch {}
+    } catch {
+      s.child.kill(); // Windows has no process groups; the server is the child itself
+    }
     rmSync(s.dataDir, { recursive: true, force: true });
   }
 });

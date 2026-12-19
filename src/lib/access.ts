@@ -1,11 +1,11 @@
-import { cookies } from "next/headers";
+import { getRequestEvent } from "$app/server";
 import { accountsConfig } from "./accounts/config";
 import { accountsReady, pool } from "./accounts/db";
-import { Account, SESSION_DAYS, sessionAccount } from "./accounts/service";
+import { type Account, SESSION_DAYS, sessionAccount } from "./accounts/service";
 import { denyUnlessSignedIn, guardWrite, SESSION_COOKIE } from "./auth";
 import { getStore } from "./store";
 import { AccountStore } from "./store/account";
-import { BoardStore } from "./store/types";
+import type { BoardStore } from "./store/types";
 
 /**
  * The one way board routes reach storage. With accounts mode off this is
@@ -56,8 +56,7 @@ export function strictSameOrigin(req: Request): boolean {
 
 /** The signed-in account from the versioned cookie, or null. Accounts mode only. */
 export async function currentAccount(): Promise<Account | null> {
-  const jar = await cookies();
-  return sessionAccount(jar.get(ACCOUNT_COOKIE)?.value);
+  return sessionAccount(getRequestEvent().cookies.get(ACCOUNT_COOKIE));
 }
 
 type Access = { store: BoardStore; account?: Account; denied?: undefined } | { denied: Response };

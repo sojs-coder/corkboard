@@ -1,5 +1,5 @@
 // Integration tests for accounts mode against a disposable, real PostgreSQL
-// server and real Next servers. Every identity, password and note here is
+// server and real SvelteKit servers. Every identity, password and note here is
 // generated; nothing touches a real board.
 //
 //   npm run build
@@ -84,8 +84,8 @@ function suite() {
   async function startServer(env) {
     const port = await freePort();
     const dataDir = mkdtempSync(join(tmpdir(), "corkboard-acct-test-"));
-    const child = spawn(join("node_modules", ".bin", "next"), ["start", "-p", String(port), "-H", "127.0.0.1"], {
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, NEXT_TELEMETRY_DISABLED: "1", DATA_DIR: dataDir, ...env },
+    const child = spawn(process.execPath, ["server.js"], {
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, PORT: String(port), HOST: "127.0.0.1", DATA_DIR: dataDir, ...env },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
@@ -159,7 +159,9 @@ function suite() {
     for (const s of servers) {
       try {
         process.kill(-s.child.pid, "SIGTERM");
-      } catch {}
+      } catch {
+        s.child.kill(); // Windows has no process groups; the server is the child itself
+      }
       rmSync(s.dataDir, { recursive: true, force: true });
     }
     await new Promise((r) => setTimeout(r, 500));

@@ -3,7 +3,7 @@ import { starterBoard } from "../seed";
 import { LocalStore } from "./local";
 import { PostgresStore } from "./postgres";
 import { SupabaseStore } from "./supabase";
-import { BoardStore } from "./types";
+import type { BoardStore } from "./types";
 
 // Next bundles each route separately, so a plain module variable would give
 // every route its own store (and its own write queue). Keep one per process.

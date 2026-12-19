@@ -1,5 +1,5 @@
 import { promises as fs } from "fs";
-import { Item, Link } from "./types";
+import type { Item, Link } from "./types";
 import { cleanNewItem, cleanNewLink } from "./validate";
 
 /**

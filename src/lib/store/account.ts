@@ -1,6 +1,6 @@
 import type { Pool } from "pg";
-import { Board, FileMeta, Item, Link } from "../types";
-import { BoardStore } from "./types";
+import type { Board, FileMeta, Item, Link } from "../types";
+import type { BoardStore } from "./types";
 
 /**
  * One account's board in accounts mode. The account id is fixed when the

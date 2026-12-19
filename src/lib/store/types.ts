@@ -1,4 +1,4 @@
-import { Board, FileMeta, Item, Link } from "../types";
+import type { Board, FileMeta, Item, Link } from "../types";
 
 /**
  * Where the board lives. Swap implementations with BOARD_BACKEND.
