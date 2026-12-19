@@ -32,6 +32,9 @@ const FIXTURE = {
     item("syn-a7", "note", "Release checklist", { x: 900, y: 300 }),
     ...[0, 1, 2, 3, 4, 5].map((n) => item(`syn-d${n}`, "note", `Dense spoke ${n}`, { x: n * 250, y: 1200 })),
     item("syn-t1", "todo", "Launch list\n[x] Book venue\nPrint badges\n\nprint badges\n- Order snacks", { x: 1200, y: 0, w: 250, h: 200 }),
+    item("syn-c1", "contact", "Jordan Example", { x: 1200, y: 500, w: 290, h: 114, contact: {
+      email: "jordan@sample.test", phone: "", company: "Example Labs", role: "Organizer", website: "",
+      description: "Runs the venue", custom: [{ label: "Met at", value: "Demo day" }] } }),
     item("syn-k1", "link", "https://example.com/rules\nContest rules", { x: 1200, y: 300, w: 240, h: 110 }),
   ],
   links: [
@@ -454,6 +457,34 @@ test("todo and link: search and get show tasks with done state and the url", asy
   ]);
   r = await call(client, "get_item", { id: "syn-k1" });
   assert.equal(r.data.url, "https://example.com/rules");
+  await client.close();
+});
+
+test("contact: search by details, get returns them, pin a contact", async () => {
+  const client = await connect(prod);
+  let r = await call(client, "search_items", { query: "example labs" });
+  assert.deepEqual(r.data.items.map((i) => [i.id, i.kind, i.label, i.matchedFields, i.contact]), [
+    ["syn-c1", "contact", "Jordan Example", ["title", "company"], { role: "Organizer", company: "Example Labs" }],
+  ]);
+  r = await call(client, "search_items", { query: "demo day", kinds: ["contact"] });
+  assert.deepEqual(r.data.items.map((i) => [i.id, i.matchedFields]), [["syn-c1", ["custom"]]]);
+  r = await call(client, "get_item", { id: "syn-c1" });
+  assert.equal(r.data.text, "Jordan Example");
+  assert.equal(r.data.contact.description, "Runs the venue");
+  assert.deepEqual(r.data.contact.custom, [{ label: "Met at", value: "Demo day" }]);
+
+  r = await call(client, "pin_item", { kind: "contact", title: "Sam Sample", contact: { role: "Mentor", description: "Intro via the club" } });
+  assert.equal(r.isError, undefined, JSON.stringify(r.content));
+  r = await call(client, "get_item", { id: r.data.id });
+  assert.deepEqual([r.data.kind, r.data.text, r.data.contact.role, r.data.contact.email, r.data.pin], ["contact", "Sam Sample", "Mentor", "", "blue"]);
+  for (const bad of [
+    { kind: "contact", contact: { role: "x" } },
+    { kind: "contact", title: "x", body: "y", contact: {} },
+    { kind: "note", body: "x", contact: { role: "y" } },
+  ]) {
+    r = await client.callTool({ name: "pin_item", arguments: bad }).catch(() => ({ isError: true }));
+    assert.equal(r.isError, true, JSON.stringify(bad));
+  }
   await client.close();
 });
 

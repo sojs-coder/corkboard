@@ -51,6 +51,15 @@ function fields(item: Item): { field: string; value: string }[] {
     const { url, title } = linkParts(item.text);
     out.push({ field: "title", value: url ? title : item.text });
     if (url) out.push({ field: "url", value: url });
+  } else if (item.kind === "contact") {
+    out.push({ field: "title", value: item.text });
+    const c = item.contact;
+    if (c) {
+      for (const key of ["role", "company", "email", "phone", "website", "description"] as const) {
+        if (c[key]) out.push({ field: key, value: c[key] });
+      }
+      for (const f of c.custom) out.push({ field: "custom", value: `${f.label}: ${f.value}` });
+    }
   } else {
     out.push({ field: "title", value: title });
     out.push({ field: "body", value: body });
@@ -79,6 +88,8 @@ export interface SearchHit {
   url?: string;
   /** For a to-do: done/total counts and its first tasks with their done state. */
   todo?: TodoSummary;
+  /** For a contact: role and company, when set. */
+  contact?: { role?: string; company?: string };
   strings: number;
   updatedAt: string;
 }
@@ -112,6 +123,7 @@ export function todoSummary(item: Item, max: number): TodoSummary {
 
 /** Extra fields that only some kinds have: a link's address, a to-do's tasks. */
 function kindExtras(item: Item, maxTasks: number): { url?: string; todo?: TodoSummary } {
+  if (item.kind === "contact") return {};
   if (item.kind === "link") {
     const { url } = linkParts(item.text);
     return url ? { url } : {};
@@ -156,6 +168,14 @@ export function search(
         snippet: snippet(first.value, term),
         ...(item.fileName ? { fileName: item.fileName, mime: item.mime } : {}),
         ...kindExtras(item, SEARCH_MAX_TASKS),
+        ...(item.kind === "contact" && item.contact && (item.contact.role || item.contact.company)
+          ? {
+              contact: {
+                ...(item.contact.role ? { role: item.contact.role } : {}),
+                ...(item.contact.company ? { company: item.contact.company } : {}),
+              },
+            }
+          : {}),
         strings: degree.get(item.id) ?? 0,
         updatedAt: item.updatedAt,
       },
@@ -195,6 +215,7 @@ export function describe(board: Board, id: string, maxStrings: number) {
     text: item.text,
     ...(split ? { title: split.title, body: split.body } : {}),
     ...kindExtras(item, Number.MAX_SAFE_INTEGER),
+    ...(item.kind === "contact" ? { contact: item.contact ?? emptyContact() } : {}),
     ...(item.fileId
       ? { file: { name: item.fileName ?? "file", mime: item.mime ?? "application/octet-stream", contents: "not included" } }
       : {}),
@@ -339,14 +360,24 @@ export interface NewPinned {
  * given, otherwise to the right of everything on the board, never on top of
  * another item.
  */
+/** The app's default size for a kind, taller for longer note, card or to-do text. */
+export function defaultSize(kind: PinKind, text: string): { w: number; h: number } {
+  const wide = kind !== "note";
+  const lines = text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / (wide ? 30 : 22))), 0);
+  const w = { note: 190, card: 250, todo: 250, link: 240, contact: 290 }[kind];
+  const minH = { note: 180, card: 130, todo: 200, link: 110, contact: 114 }[kind];
+  const h = kind === "link" || kind === "contact" ? minH : Math.min(600, Math.max(minH, 50 + lines * (kind === "todo" ? 28 : 24)));
+  return { w, h };
+}
+
+export function emptyContact(): Contact {
+  return { email: "", phone: "", company: "", role: "", website: "", description: "", custom: [] };
+}
+
 export function placeNew(board: Board, id: string, input: NewPinned): Item {
   const card = input.kind === "card";
   const paper = input.kind === "note";
-  const wide = !paper;
-  const lines = input.text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / (wide ? 30 : 22))), 0);
-  const w = { note: 190, card: 250, todo: 250, link: 240, contact: 290 }[input.kind];
-  const minH = { note: 180, card: 130, todo: 200, link: 110, contact: 114 }[input.kind];
-  const h = input.kind === "link" || input.kind === "contact" ? minH : Math.min(600, Math.max(minH, 50 + lines * (input.kind === "todo" ? 28 : 24)));
+  const { w, h } = defaultSize(input.kind, input.text);
   const gap = 40;
   let x = 0;
   let y = 0;

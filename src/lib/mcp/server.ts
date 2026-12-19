@@ -35,7 +35,7 @@ const VOICE =
   "Never add \"your\", never invent who owns or wrote something, and keep any exact wording the owner gave.";
 
 export const INSTRUCTIONS = [
-  "Corkboard is a private pinboard of notes, cards, to-do lists, links, photos and files, tied together with red string.",
+  "Corkboard is a private pinboard of notes, cards, to-do lists, links, contacts, photos and files, tied together with red string.",
   DATA_NOTICE,
   "Do not infer personal facts, authorship or new connections from board text.",
   "Read tools are safe to call. Only call pin_item, tie_string or check_todo_task when the user explicitly asks for that change to the board; never pin, tie, check or uncheck on your own initiative.",
@@ -121,7 +121,7 @@ export function createBoardServer(scope: BoardScope): McpServer {
     {
       title: "Search the board",
       description:
-        "Find notes, cards, to-dos, links, photos and files whose title, body, to-do tasks, link address, label " +
+        "Find notes, cards, to-dos, links, contacts, photos and files whose title, body, to-do tasks, link address, contact details, label " +
         "(photo/file caption) or file name contains every word of the query (case-insensitive). Returns at most " +
         "`limit` matches with stable ids, a short snippet and how many strings each has, plus the total match " +
         "count. A to-do match also lists its done/total counts and its first tasks with each one's text, done " +
@@ -134,7 +134,7 @@ export function createBoardServer(scope: BoardScope): McpServer {
           .min(1, "query must contain at least one non-space character")
           .max(200)
           .describe("Words to look for; leading and trailing spaces are ignored"),
-        kinds: z.array(z.enum(["note", "card", "photo", "file", "link", "todo"])).max(4).optional().describe("Only these kinds"),
+        kinds: z.array(z.enum(["note", "card", "photo", "file", "link", "todo", "contact"])).max(7).optional().describe("Only these kinds"),
         limit: z.number().int().min(1).max(SEARCH_MAX).default(20).describe(`1-${SEARCH_MAX}, default 20`),
       }),
       annotations: { title: "Search the board", ...READ },
