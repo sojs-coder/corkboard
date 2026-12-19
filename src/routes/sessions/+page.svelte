@@ -76,7 +76,7 @@
 <Shell>
   <header class="pagehead">
     <h1>Sessions</h1>
-    <div class="actions">
+    <div class="hdr-tools">
       {#if err}<span class="err">{err}</span>{/if}
       <button class="btn" onclick={refresh} disabled={busy}>{busy ? "Refreshing…" : "Refresh"}</button>
     </div>

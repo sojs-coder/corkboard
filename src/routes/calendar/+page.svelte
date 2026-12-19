@@ -234,7 +234,7 @@
     <header class="pagehead">
       <h1>Calendar</h1>
       <span class="range">{title}</span>
-      <div class="actions">
+      <div class="hdr-tools">
         {#if loading}<span class="lbl">loading</span>{/if}
         <button class="btn" onclick={() => step(-1)} aria-label="Previous">‹</button>
         <button class="btn" onclick={() => (anchor = midnight(new Date()))}>Today</button>

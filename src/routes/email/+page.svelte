@@ -80,7 +80,7 @@
           {/each}
         </div>
       {/if}
-      <form class="actions" onsubmit={(e) => { e.preventDefault(); q = query.trim(); }}>
+      <form class="hdr-tools" onsubmit={(e) => { e.preventDefault(); q = query.trim(); }}>
         <input type="search" placeholder="Search mail" bind:value={query} aria-label="Search mail"
           oninput={() => { if (!query.trim() && q) q = ""; }} />
         <button type="button" class="btn dark" onclick={() => { composing = true; open = null; }}>Compose</button>
@@ -149,7 +149,7 @@
   .seg button + button { border-left: 1px solid var(--rule); }
   .seg button.on { background: var(--ink); color: #fff; }
   .seg i { width: 7px; height: 7px; border-radius: 2px; background: var(--c); }
-  .actions input { font: 13px var(--ui); border: 1px solid var(--rule); border-radius: 6px; padding: 5px 8px; width: 220px; background: #fff; }
+  .hdr-tools input { font: 13px var(--ui); border: 1px solid var(--rule); border-radius: 6px; padding: 5px 8px; width: 220px; background: #fff; }
   .note { padding: 16px 20px; margin: 0; font-size: 14px; display: flex; align-items: center; gap: 12px; }
   .mail { display: grid; grid-template-columns: minmax(320px, 420px) 1fr; overflow: hidden; }
   .list { overflow: auto; border-right: 1px solid var(--rule); }
