@@ -115,8 +115,8 @@
   {:else if item.kind === "link"}
     {@const link = linkParts(item.text)}
     {#if link.url}
-      <div class="link-title">{link.title || link.host}</div>
-      <div class="link-host">↗ {link.host}</div>
+      <div class="link-title" class:closed={item.closed}>{link.title || link.host}</div>
+      <div class="link-host">{item.closed ? "✓ closed · " : "↗ "}{link.host}</div>
     {:else}
       <span class="placeholder">Double-tap to add a link</span>
     {/if}

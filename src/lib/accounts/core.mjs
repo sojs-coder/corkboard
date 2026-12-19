@@ -211,6 +211,9 @@ create table if not exists cb_files (
 );
 -- With a storage bucket the bytes live there and data is null.
 alter table cb_files alter column data drop not null;
+alter table cb_boards add column if not exists github text[] not null default '{}';
+alter table cb_accounts add column if not exists github_token text;
+alter table cb_accounts add column if not exists github_login text;
 create table if not exists cb_meta (
   board_id text not null references cb_boards(id) on delete cascade,
   key text not null,

@@ -21,6 +21,7 @@
   let members = $state(untrack(() => initialMembers));
   let codes = $state(untrack(() => initialCodes));
   let name = $state(untrack(() => initialBoard.name));
+  let github = $state(untrack(() => initialBoard.github.join("\n")));
   let hours = $state(168);
   let fresh = $state<{ code: string; expiresAt: string } | null>(null);
   let copied = $state("");
@@ -90,6 +91,12 @@
       await reload();
     });
   };
+
+  const saveGithub = () =>
+    run(async () => {
+      board = (await send("PATCH", base, { github })) as BoardInfo;
+      github = board.github.join("\n");
+    });
 
   const rename = () =>
     run(async () => {
@@ -206,6 +213,23 @@
     >
       <input bind:value={name} maxlength={80} aria-label="Board name" />
       <button disabled={busy || !name.trim() || name.trim() === board.name}>Save</button>
+    </form>
+
+    <h2>GitHub</h2>
+    <p class="account-muted">
+      Repos (<code>owner/repo</code>: every open issue and PR) or orgs (<code>org</code>: issues assigned to you and PRs
+      waiting on your review), one per line. <strong>Sync GitHub</strong> on the board pins them as links; each person syncs with
+      their own token from the Account page.
+    </p>
+    <form
+      class="account-row"
+      onsubmit={(e) => {
+        e.preventDefault();
+        saveGithub();
+      }}
+    >
+      <textarea bind:value={github} rows="3" placeholder="MeadowCognition/meadow" aria-label="GitHub repos and orgs"></textarea>
+      <button disabled={busy || github.trim() === board.github.join("\n")}>Save</button>
     </form>
 
     <h2>Delete</h2>

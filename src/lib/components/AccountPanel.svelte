@@ -7,15 +7,21 @@
   let {
     email,
     initialTokens,
+    github: initialGithub,
+    canStoreGithub,
   }: {
     email: string;
     initialTokens: TokenInfo[];
+    github: { login: string } | null;
+    canStoreGithub: boolean;
   } = $props();
 
   const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "never");
 
   // Seeded once from the server-rendered props, then owned locally (as useState did).
   let tokens = $state(untrack(() => initialTokens));
+  let github = $state(untrack(() => initialGithub));
+  let ghToken = $state("");
   let name = $state("");
   let fresh = $state<{ label: string; secret: string } | null>(null);
   let error = $state("");
@@ -122,6 +128,34 @@
     {/each}
     {#if !tokens.length}<li class="account-muted">None yet.</li>{/if}
   </ul>
+
+  <h2>GitHub</h2>
+  {#if github}
+    <div class="account-row">
+      <span>Connected as <strong>{github.login}</strong></span>
+      <button disabled={busy} onclick={() => run(async () => { github = ((await call("PUT", "/api/account/github", { token: "" })) as { github: null }).github; })}>Disconnect</button>
+    </div>
+  {:else if canStoreGithub}
+    <p class="account-muted">
+      A GitHub token lets boards pull in issues and PRs. Make a fine-grained token with read access to issues and pull
+      requests on the repos you want.
+    </p>
+    <form
+      class="account-row"
+      onsubmit={(e) => {
+        e.preventDefault();
+        run(async () => {
+          github = ((await call("PUT", "/api/account/github", { token: ghToken })) as { github: { login: string } }).github;
+          ghToken = "";
+        });
+      }}
+    >
+      <input type="password" placeholder="github_pat_…" bind:value={ghToken} autocomplete="off" aria-label="GitHub token" />
+      <button disabled={busy || !ghToken.trim()}>Save</button>
+    </form>
+  {:else}
+    <p class="account-muted">This server can't store GitHub tokens yet.</p>
+  {/if}
 
   <h2>Sign out</h2>
   <div class="account-row">

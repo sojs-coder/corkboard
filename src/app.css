@@ -328,6 +328,11 @@ button,
   overflow-wrap: anywhere;
 }
 
+.link-title.closed {
+  color: #777;
+  text-decoration: line-through;
+}
+
 .link-host {
   font-family: var(--type);
   font-size: 14px;

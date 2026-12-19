@@ -23,6 +23,7 @@ export const load: PageServerLoad = async ({ params }) => {
     board: await found.store.getBoard(),
     boardId: id,
     boardName: info.name,
+    github: info.github,
     boards: boards.map((b) => ({ id: b.id, name: b.name })),
     role: found.role,
     fileBase: `/api/v2/boards/${encodeURIComponent(id)}/files`,

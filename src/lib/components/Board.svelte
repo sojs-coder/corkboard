@@ -14,7 +14,7 @@
   import ContactDialog from "./ContactDialog.svelte";
   import FilePreview from "./FilePreview.svelte";
   import { pinPoint } from "./geometry";
-  import { api, ApiError, newId } from "./api";
+  import { api, ApiError, newId, send } from "./api";
   import { firstUrl, toggleTodo } from "./text";
   import { autoLayout } from "./layout";
   import { MAX_TEXT } from "#lib/validate";
@@ -54,6 +54,7 @@
     boardId,
     boardName,
     boards = [],
+    github = [],
     role,
   }: {
     initial: BoardData;
@@ -66,6 +67,8 @@
     boardName?: string;
     /** The account's boards, for the switcher. */
     boards?: { id: string; name: string }[];
+    /** GitHub repos and orgs this board syncs from. */
+    github?: string[];
     role?: "owner" | "editor";
   } = $props();
 
@@ -802,6 +805,31 @@
     }
   };
 
+  let syncing = $state(false);
+  const syncGithub = async () => {
+    if (!boardId || syncing) return;
+    syncing = true;
+    try {
+      const r = (await send("POST", `/api/boards/${encodeURIComponent(boardId)}/github`)) as {
+        added: number;
+        updated: number;
+        closed: number;
+        warnings: string[];
+      };
+      const board = (await api("GET", `/api/board${q}`)) as BoardData;
+      updateItems(() => Object.fromEntries(board.items.map((i) => [i.id, i])));
+      links = board.links;
+      say(
+        `GitHub: ${r.added} new, ${r.updated} updated, ${r.closed} closed.` +
+          (r.warnings.length ? ` Couldn't read ${r.warnings.join(", ")}.` : ""),
+      );
+    } catch (e) {
+      say(e instanceof Error ? e.message : "GitHub sync failed.");
+    } finally {
+      syncing = false;
+    }
+  };
+
   const exportBoard = () => {
     const blob = new Blob([JSON.stringify({ items: Object.values(items), links }, null, 1)], {
       type: "application/json",
@@ -902,11 +930,17 @@
     <button class="chip" onclick={organize} aria-keyshortcuts="O" title="Arrange as a graph, most-connected in the middle (O)">Organize</button>
     <button class="chip" onclick={() => importInput?.click()} aria-keyshortcuts="I" title="Add notes from a board file (I)">Import</button>
     <button class="chip" onclick={exportBoard} aria-keyshortcuts="E" title="Download the board as a file (E)">Export</button>
+    {#if boardId && github.length}
+      <button class="chip" onclick={syncGithub} disabled={syncing} title="Pull open issues and PRs from {github.join(', ')}">
+        {syncing ? "Syncing…" : "Sync GitHub"}
+      </button>
+    {/if}
     {#if boardId}
       {@const shareTitle = role === "owner" ? "Share codes and members" : "Members"}
       <a class="chip" href="/b/{encodeURIComponent(boardId)}/share" title={shareTitle}>Share</a>
     {/if}
     {#if accountLink}
+      <a class="chip" href="/people" title="Everyone across your boards">People</a>
       <a class="chip" href="/account" title="MCP credentials">Account</a>
     {/if}
     {#if canSignOut}

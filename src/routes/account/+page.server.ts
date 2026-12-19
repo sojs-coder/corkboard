@@ -4,6 +4,7 @@ import { currentAccount } from "#lib/access";
 import { accountsConfig } from "#lib/accounts/config";
 import { accountsReady } from "#lib/accounts/db";
 import { listTokens } from "#lib/accounts/service";
+import { canStoreTokens, githubAccount } from "#lib/accounts/github";
 
 export const load: PageServerLoad = async () => {
   const cfg = accountsConfig();
@@ -11,5 +12,8 @@ export const load: PageServerLoad = async () => {
   if (cfg.mode !== "on" || !(await accountsReady())) return { unavailable: true as const };
   const account = await currentAccount();
   if (!account) redirect(307, "/login");
-  return { unavailable: false as const, email: account.email, initialTokens: await listTokens(account.id) };
+  return { unavailable: false as const, email: account.email, initialTokens: await listTokens(account.id),
+    github: await githubAccount(account.id),
+    canStoreGithub: canStoreTokens(),
+  };
 };

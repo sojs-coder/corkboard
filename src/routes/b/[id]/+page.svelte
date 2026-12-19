@@ -14,6 +14,7 @@
       initial={data.board}
       boardId={data.boardId}
       boardName={data.boardName}
+      github={data.github}
       boards={data.boards}
       role={data.role}
       canSignOut={true}

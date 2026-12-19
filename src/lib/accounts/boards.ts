@@ -12,7 +12,7 @@ import { bucket } from "../store/bucket";
  */
 
 export type Role = "owner" | "editor";
-export type BoardInfo = { id: string; name: string; role: Role; createdAt: string; members: number };
+export type BoardInfo = { id: string; name: string; role: Role; createdAt: string; members: number; github: string[] };
 export type MemberInfo = { accountId: string; email: string; role: Role; joinedAt: string };
 export type ShareCodeInfo = { id: string; hint: string; createdAt: string; expiresAt: string };
 
@@ -32,16 +32,17 @@ export function cleanBoardName(input: unknown): string | null {
   return name.length >= 1 && name.length <= MAX_NAME ? name : null;
 }
 
-type BoardRow = { id: string; name: string; role: Role; created_at: Date; members: number };
+type BoardRow = { id: string; name: string; role: Role; created_at: Date; members: number; github: string[] };
 const boardInfo = (r: BoardRow): BoardInfo => ({
   id: r.id,
   name: r.name,
   role: r.role,
   createdAt: r.created_at.toISOString(),
   members: r.members,
+  github: r.github ?? [],
 });
 
-const BOARD_SELECT = `select b.id, b.name, m.role, b.created_at,
+const BOARD_SELECT = `select b.id, b.name, m.role, b.created_at, b.github,
   (select count(*)::int from cb_board_members x where x.board_id = b.id) as members
   from cb_board_members m join cb_boards b on b.id = m.board_id`;
 
@@ -82,7 +83,7 @@ export async function createBoard(accountId: string, name: string): Promise<Boar
     );
     await client.query("insert into cb_board_members (board_id, account_id, role) values ($1, $2, 'owner')", [id, accountId]);
     await client.query("commit");
-    return { id, name: clean, role: "owner", createdAt: r.rows[0].created_at.toISOString(), members: 1 };
+    return { id, name: clean, role: "owner", createdAt: r.rows[0].created_at.toISOString(), members: 1, github: [] };
   } catch (err) {
     await client.query("rollback").catch(() => {});
     throw err;

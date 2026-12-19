@@ -54,7 +54,7 @@
 
 <div class="account-card">
   <h1>Boards</h1>
-  <p class="account-muted">Signed in as {email} · <a href="/account">Account</a></p>
+  <p class="account-muted">Signed in as {email} · <a href="/people">People</a> · <a href="/account">Account</a></p>
 
   {#if error}<p class="login-error" role="alert">{error}</p>{/if}
 

@@ -10,6 +10,6 @@
   <Unavailable />
 {:else}
   <main class="account">
-    <AccountPanel email={data.email} initialTokens={data.initialTokens} />
+    <AccountPanel email={data.email} initialTokens={data.initialTokens} github={data.github} canStoreGithub={data.canStoreGithub} />
   </main>
 {/if}

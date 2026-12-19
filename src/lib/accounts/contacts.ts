@@ -1,5 +1,5 @@
 import type { Contact, Item } from "../types";
-import { contactKey } from "../contacts";
+import { contactKey, mergeContacts } from "../contacts";
 import { pool } from "./db";
 
 // The same normalisation as contactKey, in SQL.
@@ -42,4 +42,25 @@ export async function syncContact(accountId: string, name: string, contact: Cont
     [accountId, contactKey(name), name.trim(), JSON.stringify(contact), new Date().toISOString()],
   );
   return r.rowCount ?? 0;
+}
+
+export type Person = { name: string; contact: Contact; boards: { id: string; name: string; itemId: string }[] };
+
+/** Everyone on the account's boards, one row per person (same name = same person), details merged. */
+export async function people(accountId: string): Promise<Person[]> {
+  const r = await pool().query<{ board_id: string; board_name: string; data: Item }>(
+    `select i.board_id, b.name as board_name, i.data ${MINE} and btrim(coalesce(i.data->>'text', '')) <> '' order by i.updated_at desc limit 5000`,
+    [accountId],
+  );
+  const byKey = new Map<string, Omit<Person, "contact"> & { copies: (Contact | undefined)[] }>();
+  for (const x of r.rows) {
+    const k = contactKey(x.data.text);
+    const p = byKey.get(k) ?? { name: x.data.text.trim(), boards: [], copies: [] };
+    byKey.set(k, p);
+    p.copies.push(x.data.contact);
+    if (!p.boards.some((b) => b.id === x.board_id)) p.boards.push({ id: x.board_id, name: x.board_name, itemId: x.data.id });
+  }
+  return [...byKey.values()]
+    .map(({ copies, ...p }) => ({ ...p, contact: mergeContacts(copies) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
