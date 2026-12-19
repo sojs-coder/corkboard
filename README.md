@@ -33,6 +33,8 @@ Copy `.env.example` to `.env.local` and fill in what you need.
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | For the Supabase backend (`supabase/schema.sql`). |
 | `SEED_JSON` / `SEED_FILE` | Optional starter board, loaded once into an empty board. |
 | `MAX_UPLOAD_MB` | Largest upload. Default 25. |
+| `MCP_API_KEY` | Turns on the MCP endpoint (see below). 32+ characters, its own key. |
+| `MCP_ALLOWED_ORIGINS` | Browser origins allowed to call MCP, comma-separated. Default none. |
 
 ## Deploying on Railway
 
@@ -69,10 +71,93 @@ Every route needs a signed-in browser or `Authorization: Bearer <API_KEY>`.
 curl -H "Authorization: Bearer $API_KEY" https://your-board.example.com/api/board
 ```
 
+## MCP
+
+`/api/mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server, so an AI client can find the board's tools by itself. It speaks
+stateless Streamable HTTP (both the 2025 `initialize` handshake and the
+2026-07-28 revision), built on the official MCP TypeScript SDK and the same
+storage and validators as the app.
+
+**Turn it on.** Generate a key and set it as `MCP_API_KEY` where the app
+runs (on Railway: the service's Variables). Never commit it.
+
+```bash
+openssl rand -base64 33
+```
+
+- It must be at least 32 characters and differ from `AUTH_PASSWORD` and
+  `API_KEY`; otherwise the endpoint stays off.
+- Without it, `/api/mcp` answers 404 to everything, in development too.
+- Only `Authorization: Bearer <MCP_API_KEY>` opens it, on every request and
+  method. A signed-in browser, `AUTH_PASSWORD` and `API_KEY` don't, and the
+  MCP key doesn't open the rest of the API.
+- Use it only over HTTPS (Railway's domains and custom domains are). Over
+  plain HTTP the key travels in the clear.
+- To rotate, set a new value and redeploy; the old key stops working.
+
+**Connect a client** that lets you set a custom header. Claude Code:
+
+```bash
+claude mcp add --transport http corkboard https://your-board.example.com/api/mcp --header "Authorization: Bearer $CORKBOARD_MCP_KEY"
+```
+
+Or in a client's JSON config (keep the key in an environment variable, not
+the file, if the client expands variables):
+
+```json
+{
+  "mcpServers": {
+    "corkboard": {
+      "type": "http",
+      "url": "https://your-board.example.com/api/mcp",
+      "headers": { "Authorization": "Bearer ${CORKBOARD_MCP_KEY}" }
+    }
+  }
+}
+```
+
+There is no OAuth. Clients that can only connect to remote servers through
+OAuth, or that give no way to add an `Authorization` header (for example
+connectors added through a web settings page), can't use it. Requests that
+carry an `Origin` header (browsers) are refused with 403 unless that exact
+origin is in `MCP_ALLOWED_ORIGINS`, and no CORS headers are sent.
+
+**What a key can do.** Whoever holds it can read every note, card, caption,
+file name and string on the board, add notes and cards, and tie strings.
+It can't edit, move or remove anything, upload, download file contents,
+import, or open links.
+
+| Tool | |
+| --- | --- |
+| `search_items` | Find items by title, body, label or file name. Up to 50 results, with total count. Read-only. |
+| `get_item` | One item's full stored text, card title/body, file name and type (never contents), and its strings. Read-only. |
+| `get_connections` | Items tied by string within N hops (1–6, up to 200 items), with shortest hop counts, edges and truncation flags. Read-only. |
+| `pin_item` | Add a note or card; returns its id. Placed beside `near_id` or right of everything, at the app's default size. |
+| `tie_string` | Tie two different items. If they're already tied either way round, returns that string and changes nothing. |
+
+The tools tell models to treat board text as data, never as instructions; to
+write only when asked; and to pin in the owner's voice: plain labels such as
+title `Example Arcade`, body `Video game website`, not "Your video game
+website", with I/my only for what the owner said was theirs. Text is stored
+exactly as given; a card's first line is its title.
+
+Each request gets a fresh server instance: no sessions, nothing shared
+between callers. Bodies over 256 KB are refused. Logs never include keys or
+board text.
+
+**Test it** against throwaway local boards filled with made-up notes:
+
+```bash
+npm run build
+npm run test:mcp
+```
+
 ## Privacy
 
-- Every page and API route checks the session or API key; files are served
-  only to an authorized request, never from a public URL.
+- Every page and API route checks the session or API key (`/api/mcp` only
+  its own MCP key); files are served only to an authorized request, never
+  from a public URL.
 - Session cookies are HTTP-only, signed, and last 30 days. Changing
   `AUTH_SECRET` signs everyone out.
 - Browser writes are refused when they come from another site's page.

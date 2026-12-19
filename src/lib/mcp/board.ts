@@ -1,0 +1,304 @@
+import { createHash } from "crypto";
+import { Board, Item, Link, NOTE_COLORS, NoteColor, PIN_COLORS, PinColor } from "../types";
+import { MAX_TEXT } from "../validate";
+
+/**
+ * Pure board logic for the MCP tools: search, read, the string graph and
+ * placement of new items. Nothing here touches storage; the tools load the
+ * board through BoardStore and save through it with the app's validators.
+ */
+
+export const SEARCH_MAX = 50;
+export const GRAPH_MAX_HOPS = 6;
+export const GRAPH_MAX_ITEMS = 200;
+const SNIPPET = 160;
+
+/** The app's own split: a card's first line is its title, the rest its body. */
+export function splitText(text: string): { title: string; body: string } {
+  const [first = "", ...rest] = text.split("\n");
+  return { title: first.replace(/\*\*/g, ""), body: rest.join("\n") };
+}
+
+/** A one-line label for listings. Cards use their title; others their first line. */
+export function label(item: Item): string {
+  const line = splitText(item.text).title.trim();
+  if (line) return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+  if (item.fileName) return item.fileName;
+  return item.kind === "card" ? "Untitled" : "";
+}
+
+/** Fields an item can be found by. "label" is the caption on a photo or file. */
+function fields(item: Item): { field: string; value: string }[] {
+  const { title, body } = splitText(item.text);
+  const out: { field: string; value: string }[] = [];
+  if (item.kind === "photo" || item.kind === "file") {
+    out.push({ field: "label", value: item.text });
+  } else {
+    out.push({ field: "title", value: title });
+    out.push({ field: "body", value: body });
+  }
+  if (item.fileName) out.push({ field: "fileName", value: item.fileName });
+  return out;
+}
+
+function snippet(text: string, term: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const at = flat.toLowerCase().indexOf(term);
+  if (flat.length <= SNIPPET) return flat;
+  const start = Math.max(0, Math.min(at - 40, flat.length - SNIPPET));
+  return `${start > 0 ? "…" : ""}${flat.slice(start, start + SNIPPET)}${start + SNIPPET < flat.length ? "…" : ""}`;
+}
+
+export interface SearchHit {
+  id: string;
+  kind: Item["kind"];
+  label: string;
+  matchedFields: string[];
+  snippet: string;
+  fileName?: string;
+  mime?: string;
+  strings: number;
+  updatedAt: string;
+}
+
+/**
+ * Case-insensitive search. Every word of the query must appear somewhere in
+ * the item (title, body, label or file name). Title and label matches rank
+ * first, then the most recently changed.
+ */
+export function search(
+  board: Board,
+  query: string,
+  opts: { kinds?: Item["kind"][]; limit: number },
+): { total: number; hits: SearchHit[] } {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const degree = new Map<string, number>();
+  for (const l of board.links) {
+    degree.set(l.from, (degree.get(l.from) ?? 0) + 1);
+    degree.set(l.to, (degree.get(l.to) ?? 0) + 1);
+  }
+  const scored: { hit: SearchHit; rank: number }[] = [];
+  for (const item of board.items) {
+    if (opts.kinds?.length && !opts.kinds.includes(item.kind)) continue;
+    const fs = fields(item);
+    const lower = fs.map((f) => f.value.toLowerCase());
+    if (!terms.every((t) => lower.some((v) => v.includes(t)))) continue;
+    const matched = fs.filter((_, i) => terms.some((t) => lower[i].includes(t)));
+    const first = matched.find((f) => f.field !== "fileName") ?? matched[0];
+    const term = terms.find((t) => first.value.toLowerCase().includes(t)) ?? terms[0];
+    scored.push({
+      rank: matched.some((f) => f.field === "title" || f.field === "label") ? 0 : 1,
+      hit: {
+        id: item.id,
+        kind: item.kind,
+        label: label(item),
+        matchedFields: matched.map((f) => f.field),
+        snippet: snippet(first.value, term),
+        ...(item.fileName ? { fileName: item.fileName, mime: item.mime } : {}),
+        strings: degree.get(item.id) ?? 0,
+        updatedAt: item.updatedAt,
+      },
+    });
+  }
+  scored.sort(
+    (a, b) =>
+      a.rank - b.rank ||
+      b.hit.updatedAt.localeCompare(a.hit.updatedAt) ||
+      a.hit.id.localeCompare(b.hit.id),
+  );
+  return { total: scored.length, hits: scored.slice(0, opts.limit).map((s) => s.hit) };
+}
+
+/** Everything stored about one item, text exactly as saved. No file contents. */
+export function describe(board: Board, id: string) {
+  const item = board.items.find((i) => i.id === id);
+  if (!item) return null;
+  const byId = new Map(board.items.map((i) => [i.id, i]));
+  const strings = board.links
+    .filter((l) => l.from === id || l.to === id)
+    .map((l) => {
+      const other = l.from === id ? l.to : l.from;
+      const o = byId.get(other);
+      return { stringId: l.id, otherId: other, otherKind: o?.kind, otherLabel: o ? label(o) : "", color: l.color };
+    });
+  const split = item.kind === "card" ? splitText(item.text) : undefined;
+  return {
+    id: item.id,
+    kind: item.kind,
+    text: item.text,
+    ...(split ? { title: split.title, body: split.body } : {}),
+    ...(item.fileId
+      ? { file: { name: item.fileName ?? "file", mime: item.mime ?? "application/octet-stream", contents: "not included" } }
+      : {}),
+    color: item.color,
+    pin: item.pin,
+    position: { x: item.x, y: item.y, w: item.w, h: item.h },
+    updatedAt: item.updatedAt,
+    strings,
+  };
+}
+
+/**
+ * Breadth-first walk over red strings, treating them as undirected. Every
+ * item is visited once, so cycles are safe, and `hops` is the shortest
+ * number of strings from the start. Stops at `maxHops` or `maxItems`.
+ */
+export function neighborhood(board: Board, startId: string, maxHops: number, maxItems: number) {
+  const byId = new Map(board.items.map((i) => [i.id, i]));
+  const start = byId.get(startId);
+  if (!start) return null;
+  const adj = new Map<string, Link[]>();
+  for (const l of board.links) {
+    if (!byId.has(l.from) || !byId.has(l.to) || l.from === l.to) continue;
+    for (const end of [l.from, l.to]) {
+      if (!adj.has(end)) adj.set(end, []);
+      adj.get(end)!.push(l);
+    }
+  }
+  const order = (a: Link, b: Link) => a.id.localeCompare(b.id);
+  for (const list of adj.values()) list.sort(order);
+
+  const hops = new Map<string, number>([[startId, 0]]);
+  let frontier = [startId];
+  let truncatedByItems = false;
+  let moreBeyondHops = false;
+  for (let depth = 1; depth <= maxHops && frontier.length; depth++) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const l of adj.get(id) ?? []) {
+        const other = l.from === id ? l.to : l.from;
+        if (hops.has(other)) continue;
+        if (hops.size >= maxItems) {
+          truncatedByItems = true;
+          continue;
+        }
+        hops.set(other, depth);
+        next.push(other);
+      }
+    }
+    frontier = next;
+  }
+  if (!truncatedByItems) {
+    // Is anything reachable past the hop limit?
+    moreBeyondHops = frontier.some((id) =>
+      (adj.get(id) ?? []).some((l) => !hops.has(l.from === id ? l.to : l.from)),
+    );
+  }
+
+  const items = [...hops.entries()]
+    .map(([id, h]) => {
+      const it = byId.get(id)!;
+      return { id, kind: it.kind, label: label(it), hops: h };
+    })
+    .sort((a, b) => a.hops - b.hops || a.id.localeCompare(b.id));
+  const seen = new Set<string>();
+  const edges: { id: string; a: string; b: string; color: string }[] = [];
+  let edgesToOmitted = 0;
+  for (const l of board.links) {
+    if (seen.has(l.id) || l.from === l.to) continue;
+    seen.add(l.id);
+    const inA = hops.has(l.from);
+    const inB = hops.has(l.to);
+    if (inA && inB) edges.push({ id: l.id, a: l.from, b: l.to, color: l.color });
+    else if (inA || inB) edgesToOmitted++;
+  }
+  edges.sort((x, y) => x.id.localeCompare(y.id));
+  return {
+    start: startId,
+    maxHops,
+    maxItems,
+    items,
+    edges,
+    truncated: truncatedByItems || moreBeyondHops,
+    truncatedByItemLimit: truncatedByItems,
+    moreBeyondHopLimit: moreBeyondHops,
+    edgesToOmittedItems: edgesToOmitted,
+  };
+}
+
+/** The string between two items in either direction, if there is one. */
+export function findString(board: Board, a: string, b: string): Link | undefined {
+  return board.links.find((l) => (l.from === a && l.to === b) || (l.from === b && l.to === a));
+}
+
+/**
+ * A stable id for the string between two items, the same whichever end comes
+ * first. A retried or repeated tie writes the same row instead of a second one.
+ */
+export function stringId(a: string, b: string): string {
+  const [x, y] = a < b ? [a, b] : [b, a];
+  return `s-${createHash("sha256").update(`${x}\n${y}`).digest("base64url").slice(0, 32)}`;
+}
+
+function hash(id: string): number {
+  return createHash("sha256").update(id).digest().readUInt32BE(0);
+}
+
+export interface NewPinned {
+  kind: "note" | "card";
+  text: string;
+  color?: NoteColor;
+  nearId?: string;
+}
+
+/**
+ * A new note or card with the app's default look: note 190×180 yellow,
+ * card 250×130 white with a red pin. Placed beside `nearId` if given,
+ * otherwise to the right of everything on the board, never on top of
+ * another item.
+ */
+export function placeNew(board: Board, id: string, input: NewPinned): Item {
+  const card = input.kind === "card";
+  const lines = input.text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / (card ? 30 : 22))), 0);
+  const w = card ? 250 : 190;
+  const h = Math.min(600, Math.max(card ? 130 : 180, 50 + lines * 24));
+  const gap = 40;
+  let x = 0;
+  let y = 0;
+  const near = input.nearId ? board.items.find((i) => i.id === input.nearId) : undefined;
+  if (near) {
+    x = near.x + near.w + gap;
+    y = near.y;
+  } else if (board.items.length) {
+    x = Math.max(...board.items.map((i) => i.x + i.w)) + gap * 2;
+    y = Math.min(...board.items.map((i) => i.y));
+  }
+  const overlaps = (px: number, py: number) =>
+    board.items.some((i) => px < i.x + i.w + 10 && px + w + 10 > i.x && py < i.y + i.h + 10 && py + h + 10 > i.y);
+  for (let tries = 0; tries < 200 && overlaps(x, y); tries++) y += 40;
+  const r = hash(id);
+  const tilt = (((r % 61) - 30) / 10) * (card ? 0.5 : 1);
+  const z = board.items.reduce((m, i) => Math.max(m, i.z), 0) + 1;
+  return {
+    id,
+    kind: input.kind,
+    x: Math.round(x),
+    y: Math.round(y),
+    w,
+    h,
+    rot: Math.round(tilt * 10) / 10,
+    z,
+    color: input.color ?? (card ? "white" : "yellow"),
+    pin: card ? "red" : (PIN_COLORS[r % 4] as PinColor),
+    text: input.text,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * Builds the stored text from a title and body the same way the app does:
+ * title on the first line, body after it. Wording is kept exactly; nothing
+ * is trimmed, reworded or truncated. Returns an error message instead when
+ * the input can't be stored as given.
+ */
+export function composeText(title: string | undefined, body: string | undefined, kind: "note" | "card"): string | { error: string } {
+  if (title !== undefined && /[\r\n]/.test(title)) return { error: "title must be one line; put the rest in body" };
+  if (kind === "card" && !title?.trim()) return { error: "a card needs a title (its first line)" };
+  const parts = [title, body].filter((p): p is string => p !== undefined && p !== "");
+  if (!parts.length) return { error: "give a title, a body or both" };
+  const text = parts.join("\n");
+  if (text.length > MAX_TEXT) return { error: `text is ${text.length} characters; the board keeps at most ${MAX_TEXT}` };
+  return text;
+}
+
+export const NOTE_COLOR_LIST = NOTE_COLORS;
