@@ -34,7 +34,7 @@
     | { t: "drag"; id: string; sx: number; sy: number; ix: number; iy: number; moved: boolean; target: Target; check?: number }
     | { t: "resize"; id: string; sx: number; sy: number; w0: number; h0: number; moved: boolean }
     | { t: "string"; id: string; sx: number; sy: number }
-    | { t: "pinch"; d0: number; mx0: number; my0: number; v0: View };
+    | { t: "pinch"; d0: number; mx: number; my: number };
 
   const MIN_S = 0.12;
   const MAX_S = 3;
@@ -490,9 +490,8 @@
     gesture = {
       t: "pinch",
       d0: Math.hypot(a.x - b.x, a.y - b.y) || 1,
-      mx0: (a.x + b.x) / 2,
-      my0: (a.y + b.y) / 2,
-      v0: view,
+      mx: (a.x + b.x) / 2,
+      my: (a.y + b.y) / 2,
     };
   };
 
@@ -555,10 +554,12 @@
       const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       const mx = (a.x + b.x) / 2;
       const my = (a.y + b.y) / 2;
-      const s = clampS((g.v0.s * d) / g.d0);
-      const wx = (g.mx0 - g.v0.x) / g.v0.s;
-      const wy = (g.my0 - g.v0.y) / g.v0.s;
-      updateView({ x: mx - wx * s, y: my - wy * s, s });
+      zoomAt(mx, my, d / g.d0);
+      const v = view;
+      updateView({ ...v, x: v.x + mx - g.mx, y: v.y + my - g.my });
+      g.d0 = d;
+      g.mx = mx;
+      g.my = my;
       return;
     }
     if (g.t === "pan" || g.t === "drag" || g.t === "resize") {
