@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Item } from "#lib/types";
+  import type { Task } from "#lib/sheets";
   import { PHOTO_SIZES } from "#lib/photoSizes";
   import Rich from "./Rich.svelte";
   import { linkParts, splitTitle, todoParts } from "./text";
@@ -12,6 +13,9 @@
     scale,
     onOpenContact,
     onCopyEmail,
+    dim = false,
+    tasks = [],
+    tags = [],
   }: {
     item: Item;
     selected: boolean;
@@ -20,6 +24,12 @@
     scale: number;
     onOpenContact: () => void;
     onCopyEmail: (email: string) => void;
+    /** Outside the chain being looked at. */
+    dim?: boolean;
+    /** Tasks pinned to this item; a tap on a bullet advances it. */
+    tasks?: Task[];
+    /** Custom column values, shortened. */
+    tags?: { text: string; cls?: string }[];
   } = $props();
 
   function extension(name?: string) {
@@ -34,6 +44,7 @@
       item.kind === "note" ? `paper-${item.color}` : "",
       selected ? "selected" : "",
       stringFrom ? "string-from" : "",
+      dim ? "dim" : "",
     ].join(" "),
   );
 
@@ -97,15 +108,21 @@
     <div class="caption">{item.text}</div>
   {:else if item.kind === "todo"}
     {@const todo = todoParts(item.text)}
-    {@const done = todo.tasks.filter((t) => t.done).length}
+    {@const done = todo.tasks.filter((t) => t.done).length + tasks.filter((t) => t.status === "done").length}
     <div class="card-title">{todo.title || "To do"}</div>
-    {#if todo.tasks.length}
-      <div class="todo-count">{done}/{todo.tasks.length} done</div>
+    {#if todo.tasks.length || tasks.length}
+      <div class="todo-count">{done}/{todo.tasks.length + tasks.length} done</div>
       <ul class="todo-list">
         {#each todo.tasks as task (task.line)}
           <li class={task.done ? "done" : ""}>
             <span class="todo-box" data-todo-line={task.line} role="checkbox" aria-checked={task.done} aria-label={task.text}></span>
             <span class="todo-text">{task.text}</span>
+          </li>
+        {/each}
+        {#each tasks as t (t.id)}
+          <li class={t.status === "done" ? "done" : ""}>
+            <span class="todo-box" class:doing={t.status === "doing"} data-task-id={t.id} role="checkbox" aria-checked={t.status === "done"} aria-label={t.title}></span>
+            <span class="todo-text">{t.title}</span>
           </li>
         {/each}
       </ul>
@@ -130,3 +147,43 @@
   {/if}
   {#if selected}<span class="resize" data-resize aria-label="Resize"></span>{/if}
 </div>
+{#if tags.length || (item.kind !== "todo" && tasks.length)}
+  <!-- Hangs under the item (which clips its own content), turning with it. -->
+  <div
+    class="extra"
+    class:dim
+    data-item-id={item.id}
+    style:left="{item.x}px"
+    style:top="{item.y + item.h - 1}px"
+    style:width="{item.w}px"
+    style:z-index={item.z}
+    style:transform-origin="50% {13 - item.h}px"
+    style:transform="rotate({item.rot}deg)"
+  >
+    {#if item.kind !== "todo"}
+      {#each tasks as t (t.id)}
+        <div class="tk">
+          <span class="bullet {t.status}" data-task-id={t.id} role="checkbox" aria-checked={t.status === "done"} aria-label={t.title}></span>
+          <span class:done={t.status === "done"}>{t.title}</span>
+        </div>
+      {/each}
+    {/if}
+    {#if tags.length}
+      <div class="fx">{#each tags as t, k (k)}<span class="tag {t.cls ?? ''}">{t.text}</span>{/each}</div>
+    {/if}
+  </div>
+{/if}
+
+<style>
+  .item.dim, .extra.dim { opacity: 0.3; }
+  .extra { position: absolute; padding: 5px 9px 6px; background: #fffdf4; box-shadow: 1px 3px 6px rgba(0, 0, 0, 0.25); font: 13px/1.3 var(--ui); color: #222; cursor: pointer; }
+  .tk { display: flex; gap: 6px; align-items: flex-start; margin: 2px 0; }
+  .tk .done { text-decoration: line-through; color: #888; }
+  .bullet { width: 13px; height: 13px; margin-top: 2px; border-radius: 50%; border: 1.5px solid #222; flex: none; cursor: pointer; }
+  .bullet.doing { background: linear-gradient(90deg, #222 50%, transparent 50%); }
+  .bullet.done { background: #222; }
+  .todo-box.doing { background: linear-gradient(90deg, #4a3f36 50%, transparent 50%); }
+  .fx { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; padding-top: 4px; border-top: 1px dashed #0002; }
+  .fx:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+  .tag { font: 10px var(--mono); color: #444; padding: 1px 5px; border-radius: 3px; background: #0000000d; white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+</style>

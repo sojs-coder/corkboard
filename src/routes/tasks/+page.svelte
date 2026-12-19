@@ -1,9 +1,244 @@
 <script lang="ts">
+  import { tick } from "svelte";
+  import { page } from "$app/state";
+  import { invalidateAll } from "$app/navigation";
   import Shell from "#lib/components/Shell.svelte";
+  import Unavailable from "#lib/components/Unavailable.svelte";
+  import Cell from "#lib/components/cells/Cell.svelte";
+  import ColumnHead from "#lib/components/cells/ColumnHead.svelte";
+  import AddColumn from "#lib/components/cells/AddColumn.svelte";
+  import { linkedIds, progress, short, type CellCtx } from "#lib/components/cells/meta";
+  import { send } from "#lib/components/api";
+  import type { Column, FieldValue, Task, TaskStatus } from "#lib/sheets";
+  import type { Nav } from "#lib/accounts/sheets";
+  import type { PageProps } from "./$types";
+
+  let { data }: PageProps = $props();
+
+  const NEXT: Record<TaskStatus, TaskStatus> = { todo: "doing", doing: "done", done: "todo" };
+  const nav = $derived(page.data.nav as Nav | null);
+  const boards = $derived(nav?.boards ?? []);
+
+  // Local copies, reset whenever the page data reloads.
+  let tasks = $derived(data.unavailable ? [] : data.tasks);
+  let columns = $derived(data.unavailable ? [] : data.columns);
+  let errors = $state<Record<string, string>>({});
+  let starting = $state<Record<string, boolean>>({});
+
+  const items = $derived(data.unavailable ? [] : data.items);
+  const itemById = $derived(new Map(items.map((i) => [i.id, i])));
+  const relCols = $derived(columns.filter((c) => c.type === "relation"));
+  const ctx = $derived<CellCtx>({
+    people: data.unavailable ? [] : data.people,
+    boards,
+    items,
+    rollup: (id) => {
+      const t = tasks.find((x) => x.id === id);
+      const linked = linkedIds(id, t?.fields, relCols, []);
+      return progress(tasks.filter((x) => x.itemId && linked.has(x.itemId)));
+    },
+  });
+
+  const groups = $derived.by(() => {
+    const out = boards
+      .map((b) => ({ id: b.id as string | null, name: b.name, color: b.color, tasks: tasks.filter((t) => t.boardId === b.id) }))
+      .filter((g) => g.tasks.length);
+    const known = new Set(boards.map((b) => b.id));
+    const loose = tasks.filter((t) => !t.boardId || !known.has(t.boardId));
+    if (loose.length) out.push({ id: null, name: "Loose", color: "transparent", tasks: loose });
+    return out;
+  });
+  const span = $derived(8 + columns.length);
+
+  const replace = (t: Task) => (tasks = tasks.map((x) => (x.id === t.id ? t : x)));
+  const fail = (id: string, e: unknown) => (errors = { ...errors, [id]: e instanceof Error ? e.message : "Couldn't save." });
+
+  async function patch(t: Task, body: Record<string, unknown>, local: Partial<Task>, refreshNav = false) {
+    replace({ ...t, ...local });
+    try {
+      replace((await send("PATCH", `/api/tasks/${encodeURIComponent(t.id)}`, body)) as Task);
+      if (errors[t.id]) errors = { ...errors, [t.id]: "" };
+      if (refreshNav) invalidateAll();
+    } catch (e) {
+      fail(t.id, e);
+    }
+  }
+
+  function setField(t: Task, colId: string, v: FieldValue | null) {
+    const fields = { ...t.fields };
+    if (v == null) delete fields[colId];
+    else fields[colId] = v;
+    patch(t, { fields: { [colId]: v } }, { fields });
+  }
+
+  async function addTask(boardId: string | null) {
+    try {
+      const t = (await send("POST", "/api/tasks", { title: "New task", boardId })) as Task;
+      tasks = [...tasks, t];
+      await tick();
+      const el = document.querySelector<HTMLInputElement>(`[data-task-title="${t.id}"]`);
+      el?.focus();
+      el?.select();
+      invalidateAll();
+    } catch (e) {
+      alert(e instanceof Error ? e.message : "Couldn't add the task.");
+    }
+  }
+
+  async function removeTask(t: Task) {
+    if (!confirm(`Delete “${t.title}”?`)) return;
+    tasks = tasks.filter((x) => x.id !== t.id);
+    try {
+      await send("DELETE", `/api/tasks/${encodeURIComponent(t.id)}`);
+      invalidateAll();
+    } catch (e) {
+      tasks = [...tasks, t];
+      alert(e instanceof Error ? e.message : "Couldn't delete the task.");
+    }
+  }
+
+  async function start(t: Task) {
+    starting = { ...starting, [t.id]: true };
+    errors = { ...errors, [t.id]: "" };
+    try {
+      replace((await send("POST", `/api/tasks/${encodeURIComponent(t.id)}/start`)) as Task);
+    } catch (e) {
+      fail(t.id, e);
+    } finally {
+      starting = { ...starting, [t.id]: false };
+    }
+  }
+
+  function addOption(c: Column, opt: string) {
+    const options = [...new Set([...c.options, opt])];
+    columns = columns.map((x) => (x.id === c.id ? { ...x, options } : x));
+    send("PATCH", `/api/columns/${encodeURIComponent(c.id)}`, { options }).catch(() => {});
+  }
+
+  const onColumn = (id: string, c: Column | null) =>
+    (columns = c ? columns.map((x) => (x.id === id ? c : x)) : columns.filter((x) => x.id !== id));
+
+  const ghRepo = (t: Task) => `https://github.com/${t.github?.repo}`;
 </script>
 
 <svelte:head><title>Tasks</title></svelte:head>
 
 <Shell>
   <header class="pagehead"><h1>Tasks</h1></header>
+  {#if data.unavailable}
+    <Unavailable />
+  {:else}
+    <div class="pagebody">
+      <table class="sh">
+        <thead>
+          <tr>
+            <th class="sh-w"></th>
+            <th>Task</th>
+            {#each columns as c (c.id)}<th><ColumnHead col={c} onchanged={(n) => onColumn(c.id, n)} /></th>{/each}
+            <th class="sh-w"><AddColumn scope="tasks" oncreated={(c) => (columns = [...columns, c])} /></th>
+            <th>GitHub · Claude</th>
+            <th>Due</th>
+            <th>Hard stop</th>
+            <th>People</th>
+            <th>Pinned to</th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each groups as g (g.id ?? "")}
+            {@const pct = progress(g.tasks) ?? 0}
+            <tr class="sh-group">
+              <td><span class="dot" style:background={g.color}></span></td>
+              <td colspan={span}>
+                {#if g.id}<a class="glink" href="/b/{encodeURIComponent(g.id)}">{g.name}</a>{:else}{g.name}{/if}
+                <span class="sh-meter"><i style:width="{pct}%"></i></span><span class="lbl">{pct}%</span>
+                <button class="gadd" onclick={() => addTask(g.id)}>+ task</button>
+              </td>
+            </tr>
+            {#each g.tasks as t (t.id)}
+              {@const it = t.itemId ? itemById.get(t.itemId) : undefined}
+              <tr class="sh-row">
+                <td>
+                  <button class="sh-bullet {t.status}" title="{t.status}: click to advance"
+                    aria-label="Status {t.status}" onclick={() => patch(t, { status: NEXT[t.status] }, { status: NEXT[t.status] }, true)}></button>
+                </td>
+                <td>
+                  <div class="title">
+                    <input class="sh-in" class:sh-done={t.status === "done"} data-task-title={t.id} value={t.title}
+                      onchange={(e) => { const v = e.currentTarget.value.trim(); if (v && v !== t.title) patch(t, { title: v }, { title: v }); else e.currentTarget.value = t.title; }}
+                      onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+                    <button class="sh-x" title="Delete task" onclick={() => removeTask(t)}>×</button>
+                  </div>
+                  {#if errors[t.id]}<div class="err">{errors[t.id]}</div>{/if}
+                </td>
+                {#each columns as c (c.id)}
+                  <td class="cf">
+                    <Cell col={c} value={t.fields[c.id]} ctx={{ ...ctx, uploadBoard: t.boardId ?? boards[0]?.id }} recId={t.id} recBoard={t.boardId}
+                      onchange={(v) => setField(t, c.id, v)} onaddoption={(o) => addOption(c, o)} />
+                  </td>
+                {/each}
+                <td></td>
+                <td>
+                  {#if t.github}
+                    {@const gh = t.github}
+                    <div class="gh">
+                      {#if gh.issue}<a class="sh-chip" href="{ghRepo(t)}/issues/{gh.issue}" target="_blank" rel="noopener noreferrer">#{gh.issue}</a>{/if}
+                      {#if gh.pr}<a class="sh-chip" href={gh.url ?? `${ghRepo(t)}/pull/${gh.pr}`} target="_blank" rel="noopener noreferrer">PR #{gh.pr}{gh.draft ? " draft" : ""}{gh.state === "merged" ? " merged" : ""}</a>{/if}
+                      {#if gh.ci}<span class="sh-tag ci-{gh.ci}">CI {gh.ci}</span>{/if}
+                      {#if gh.review}<span class="sh-tag">{gh.review}</span>{/if}
+                      {#if gh.issue && !gh.pr}
+                        <button class="start" disabled={starting[t.id]} onclick={() => start(t)}>{starting[t.id] ? "Starting…" : "▶ Start"}</button>
+                      {/if}
+                    </div>
+                  {/if}
+                </td>
+                <td class="cf">
+                  <input type="date" class="sh-date" class:empty={!t.due} value={t.due ?? ""}
+                    onchange={(e) => patch(t, { due: e.currentTarget.value || null }, { due: e.currentTarget.value || null })} />
+                </td>
+                <td class="cf">
+                  <input type="date" class="sh-date hard" class:empty={!t.hardDue} value={t.hardDue ?? ""}
+                    onchange={(e) => patch(t, { hardDue: e.currentTarget.value || null }, { hardDue: e.currentTarget.value || null })} />
+                </td>
+                <td class="people">
+                  {#each t.people as p (p)}
+                    <span class="sh-chip person">{p}<button class="sh-x" title="Remove" onclick={() => { const people = t.people.filter((x) => x !== p); patch(t, { people }, { people }); }}>×</button></span>
+                  {/each}
+                  <select class="sh-adder" value="" onchange={(e) => { const v = e.currentTarget.value; e.currentTarget.value = ""; if (v && !t.people.includes(v)) { const people = [...t.people, v]; patch(t, { people }, { people }); } }}>
+                    <option value="">+</option>
+                    {#each ctx.people.filter((p) => !t.people.includes(p)) as p (p)}<option value={p}>{p}</option>{/each}
+                  </select>
+                </td>
+                <td>
+                  {#if it}
+                    <a class="sh-chip" href="/b/{encodeURIComponent(it.boardId)}?item={encodeURIComponent(it.id)}">{short(it.label)}</a>
+                  {:else}
+                    <span class="sh-kind">loose</span>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          {/each}
+        </tbody>
+      </table>
+      <div class="sh-add"><button onclick={() => addTask(null)}>+ Add task</button></div>
+    </div>
+  {/if}
 </Shell>
+
+<style>
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 2px; }
+  .glink { color: inherit; text-decoration: none; }
+  .glink:hover { text-decoration: underline; }
+  .gadd { margin-left: 14px; background: none; border: 0; padding: 0; font: 11px var(--mono); color: #888; cursor: pointer; }
+  .gadd:hover { color: var(--ink); }
+  .title { display: flex; align-items: center; gap: 4px; min-width: 220px; }
+  .err { color: #c4302b; font: 11px var(--mono); margin-top: 3px; }
+  .gh { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; min-width: 150px; }
+  .gh .sh-chip { margin: 0; }
+  .ci-failing { background: #ffe1dc; }
+  .ci-running { background: #fff3cf; }
+  .ci-passing { background: #e1f5d6; }
+  .start { font: 11px var(--mono); border: 1px solid var(--ink); border-radius: 99px; padding: 0 8px; background: var(--ink); color: #fff; cursor: pointer; white-space: nowrap; }
+  .start:disabled { opacity: 0.5; }
+  .people { min-width: 120px; }
+</style>

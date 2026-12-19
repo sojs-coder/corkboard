@@ -1396,3 +1396,38 @@ a.chip {
 .btn { font: 12px var(--mono); border: 1px solid var(--ink); border-radius: 6px; padding: 5px 12px; background: none; color: var(--ink); cursor: pointer; text-decoration: none; }
 .btn.dark { background: var(--ink); color: #fff; }
 .lbl { font: 10px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; color: #888; }
+
+/* Sheets: shared table look for Tasks, People and board sheets */
+.sh { border-collapse: collapse; width: 100%; font-size: 13px; }
+.sh th { position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--rule); white-space: nowrap; font: 10px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; color: #888; font-weight: 400; }
+.sh th.sh-w { width: 1%; }
+.sh td { padding: 7px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+.sh td.cf { background: #fdfdfb; }
+.sh tr.sh-row:hover td { background: #f2f2ee; }
+.sh tr.sh-sel td { background: #fbffe6; }
+.sh tr.sh-group td { font-weight: 700; padding-top: 18px; border-bottom: 1px solid var(--ink); background: none; }
+.sh-in { border: 0; border-bottom: 1px solid transparent; background: none; padding: 0; font: inherit; color: inherit; outline: none; width: 100%; min-width: 160px; }
+.sh-in:hover, .sh-in:focus { border-bottom-color: var(--ink); }
+.sh-in.sh-done { text-decoration: line-through; color: #888; }
+.sh-date { border: 0; background: none; font: 12px var(--mono); color: inherit; outline: none; padding: 0; }
+.sh-date.empty { opacity: 0.2; }
+.sh-date.empty:hover, .sh-date.empty:focus { opacity: 1; }
+.sh-date.hard { color: #c4302b; }
+.sh-meter { display: inline-block; width: 90px; height: 3px; background: var(--rule); vertical-align: middle; margin: 0 8px 0 14px; }
+.sh-meter i { display: block; height: 100%; background: var(--ink); }
+.sh-bullet { width: 13px; height: 13px; border-radius: 50%; border: 1.5px solid var(--ink); display: inline-block; vertical-align: -2px; flex: none; padding: 0; background: none; cursor: pointer; }
+.sh-bullet.doing { background: linear-gradient(90deg, var(--ink) 50%, transparent 50%); }
+.sh-bullet.done { background: var(--ink); }
+.sh-done { text-decoration: line-through; color: #888; }
+.sh-chip { display: inline-flex; align-items: center; font: 11px var(--mono); border: 1px solid var(--rule); border-radius: 99px; padding: 0 7px; margin: 0 4px 2px 0; white-space: nowrap; color: inherit; text-decoration: none; background: #fff; }
+.sh-chip.person { background: #eef3ff; border-color: #d6e0ff; }
+a.sh-chip:hover { border-color: var(--ink); }
+.sh-tag { font: 11px var(--mono); padding: 1px 6px; border-radius: 4px; background: #eee; white-space: nowrap; }
+.sh-kind { font: 10px var(--mono); text-transform: uppercase; color: #888; }
+.sh-x { visibility: hidden; background: none; border: 0; padding: 0 2px; color: #888; cursor: pointer; font-size: 12px; }
+.sh-x:hover { color: #c4302b; }
+tr:hover .sh-x { visibility: visible; }
+.sh-add { padding: 10px; color: #888; font-size: 13px; display: flex; gap: 16px; }
+.sh-add button { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+.sh-add button:hover { color: var(--ink); }
+.sh-adder { border: 0; background: none; color: #888; font: 12px var(--ui); max-width: 60px; outline: none; }

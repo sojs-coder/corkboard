@@ -5,6 +5,7 @@ import type { BoardStore } from "../store/types";
 import type { Item } from "../types";
 import { placeNew } from "../mcp/board";
 import { pool } from "./db";
+import { createTask, listTasks, updateTask } from "./sheets";
 
 /**
  * GitHub sync. Each board lists repos ("owner/repo": every open issue and
@@ -39,7 +40,7 @@ export async function githubAccount(accountId: string): Promise<{ login: string 
   return login ? { login } : null;
 }
 
-async function githubToken(accountId: string): Promise<string | null> {
+export async function githubToken(accountId: string): Promise<string | null> {
   const r = await pool().query<{ github_token: string | null }>("select github_token from cb_accounts where id = $1", [accountId]);
   const sealed = r.rows[0]?.github_token;
   return sealed ? unseal(sealed) : null;
@@ -77,7 +78,7 @@ export async function setBoardTargets(accountId: string, boardId: string, target
 
 // ---- sync ---------------------------------------------------------------
 
-const headers = (token: string) => ({
+export const headers = (token: string) => ({
   Authorization: `Bearer ${token}`,
   Accept: "application/vnd.github+json",
   "User-Agent": "corkboard",
@@ -101,7 +102,8 @@ export function inTargets(url: string, targets: string[]): boolean {
  * new ones are pinned, renamed ones updated, and pinned ones that have
  * since closed are marked closed (never removed).
  */
-export async function syncBoard(accountId: string, store: BoardStore, targets: string[]): Promise<SyncResult | "no-token" | "bad-token"> {
+/** With boardId, every pinned issue also gets a task tracking it (see ensureIssueTasks). */
+export async function syncBoard(accountId: string, store: BoardStore, targets: string[], boardId?: string): Promise<SyncResult | "no-token" | "bad-token"> {
   const token = await githubToken(accountId);
   if (!token) return "no-token";
   const h = headers(token);
@@ -159,7 +161,31 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
       closed++;
     }
   }
+  if (boardId) {
+    const issues = board.items.flatMap((i) => {
+      const url = i.kind === "link" ? /https:\/\/github\.com\/\S+/i.exec(i.text)?.[0] : undefined;
+      const m = url ? /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)$/i.exec(url) : null;
+      if (!m || !found.has(url!.toLowerCase())) return [];
+      return [{ itemId: i.id, repo: `${m[1]}/${m[2]}`, issue: Number(m[3]), title: found.get(url!.toLowerCase())!.title, url: url! }];
+    });
+    await ensureIssueTasks(accountId, boardId, issues);
+  }
   return { added, updated, closed, warnings };
+}
+
+/** One task per pinned open issue: reuses a board task already tracking that repo#issue (attaching the pin), else makes one. */
+async function ensureIssueTasks(accountId: string, boardId: string, issues: { itemId: string; repo: string; issue: number; title: string; url: string }[]) {
+  if (!issues.length) return;
+  const tasks = await listTasks(accountId, { boardId });
+  for (const it of issues) {
+    const ex = tasks.find((t) => t.github?.issue === it.issue && t.github.repo.toLowerCase() === it.repo.toLowerCase());
+    if (!ex) {
+      const t = await createTask(accountId, { boardId, itemId: it.itemId, title: `#${it.issue} ${it.title}`.slice(0, 500), src: "github", github: { repo: it.repo, issue: it.issue, url: it.url } });
+      if (t) tasks.push(t);
+    } else if (!ex.itemId) {
+      await updateTask(accountId, ex.id, { itemId: it.itemId });
+    }
+  }
 }
 
 // Self-check: GITHUB_SELFCHECK=1 npx vite-node src/lib/accounts/github.ts

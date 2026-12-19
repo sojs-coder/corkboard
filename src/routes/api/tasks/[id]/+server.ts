@@ -1,6 +1,7 @@
 import type { RequestHandler } from "./$types";
 import { accountAccess } from "#lib/access";
-import { cleanTaskInput, deleteTask, updateTask } from "#lib/accounts/sheets";
+import { cleanTaskInput, deleteTask, getTask, updateTask } from "#lib/accounts/sheets";
+import { deleteGoogleCopy } from "#lib/google/tasks";
 import { afterTaskChange } from "#lib/accounts/taskHooks";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -21,5 +22,8 @@ export const PATCH: RequestHandler = async ({ request: req, params }) => {
 export const DELETE: RequestHandler = async ({ request: req, params }) => {
   const access = await accountAccess(req, "write");
   if ("denied" in access) return access.denied;
-  return (await deleteTask(access.account.id, params.id)) ? new Response(null, { status: 204 }) : notFound();
+  const task = await getTask(access.account.id, params.id);
+  if (!task || !(await deleteTask(access.account.id, params.id))) return notFound();
+  await deleteGoogleCopy(task);
+  return new Response(null, { status: 204 });
 };

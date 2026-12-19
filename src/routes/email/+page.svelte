@@ -1,9 +1,174 @@
 <script lang="ts">
+  import { page } from "$app/state";
   import Shell from "#lib/components/Shell.svelte";
+  import { send } from "#lib/components/api";
+  import Compose from "#lib/components/email/Compose.svelte";
+  import PersonChip from "#lib/components/email/PersonChip.svelte";
+  import ThreadView from "#lib/components/email/ThreadView.svelte";
+  import { type Row, when } from "#lib/components/email/types";
+  import type { Nav } from "#lib/accounts/sheets";
+  import type { PageProps } from "./$types";
+
+  let { data }: PageProps = $props();
+
+  const accts = $derived(new Map(data.accounts.map((a) => [a.id, a])));
+  const boards = $derived(((page.data.nav as Nav | null)?.boards ?? []).map((b) => ({ id: b.id, name: b.name })));
+  let added = $state<[string, string][]>([]);
+  const known = $derived(new Map([...data.people.map((p) => [p.email, p.name] as [string, string]), ...added]));
+
+  let filter = $state<"all" | "unread" | "people">("all");
+  let acct = $state<string | null>(null);
+  let query = $state("");
+  let q = $state("");
+  let rows = $state<Row[]>([]);
+  let tokens = $state<Record<string, string>>({});
+  let errors = $state<{ account: string; error: string }[]>([]);
+  let loading = $state(false);
+  let err = $state("");
+  let open = $state<{ account: string; id: string } | null>(null);
+  let composing = $state(false);
+  let seq = 0;
+
+  async function load(more = false) {
+    const my = ++seq;
+    loading = true;
+    err = "";
+    const p = new URLSearchParams({ filter });
+    if (acct) p.set("acct", acct);
+    if (q) p.set("q", q);
+    if (more) p.set("tokens", JSON.stringify(tokens));
+    try {
+      const r = (await send("GET", `/api/email/threads?${p}`)) as { threads: Row[]; tokens: Record<string, string>; errors: typeof errors };
+      if (my !== seq) return;
+      const seen = new Set(more ? rows.map((x) => x.account + x.id) : []);
+      rows = [...(more ? rows : []), ...r.threads.filter((x) => !seen.has(x.account + x.id))].sort((a, b) => b.date - a.date);
+      tokens = r.tokens;
+      errors = r.errors;
+    } catch (e) {
+      if (my === seq) err = (e as Error).message;
+    } finally {
+      if (my === seq) loading = false;
+    }
+  }
+
+  $effect(() => {
+    void [filter, acct, q];
+    if (data.state === "ok") load();
+  });
+
+  const openAcct = $derived(open ? accts.get(open.account) : undefined);
+  const hasMore = $derived(Object.keys(tokens).length > 0);
 </script>
 
 <svelte:head><title>Email</title></svelte:head>
 
 <Shell>
-  <header class="pagehead"><h1>Email</h1></header>
+  <header class="pagehead">
+    <h1>Email</h1>
+    {#if data.state === "ok"}
+      <div class="seg">
+        {#each [["all", "All"], ["unread", "Unread"], ["people", "People"]] as const as [k, label] (k)}
+          <button class:on={filter === k} onclick={() => (filter = k)}>{label}</button>
+        {/each}
+      </div>
+      {#if data.accounts.length > 1}
+        <div class="seg">
+          {#each data.accounts as a (a.id)}
+            <button class:on={acct === a.id} style:--c={a.color} onclick={() => (acct = acct === a.id ? null : a.id)} title={a.email}>
+              <i></i>{a.email.split("@")[0]}
+            </button>
+          {/each}
+        </div>
+      {/if}
+      <form class="actions" onsubmit={(e) => { e.preventDefault(); q = query.trim(); }}>
+        <input type="search" placeholder="Search mail" bind:value={query} aria-label="Search mail"
+          oninput={() => { if (!query.trim() && q) q = ""; }} />
+        <button type="button" class="btn dark" onclick={() => { composing = true; open = null; }}>Compose</button>
+      </form>
+    {/if}
+  </header>
+
+  {#if data.state === "unavailable"}
+    <p class="note">Accounts aren't ready on this server yet.</p>
+  {:else if data.state === "unconfigured"}
+    <p class="note">Google needs GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and SECRETS_KEY set on the server.</p>
+  {:else if data.state === "none"}
+    <p class="note">No Google account connected. <a class="btn" href="/api/google/connect" data-sveltekit-reload>Connect Google</a></p>
+  {:else}
+    <div class="pagebody mail">
+      <div class="list">
+        {#each errors as e (e.account)}
+          <p class="err">{accts.get(e.account)?.email}: {e.error.slice(0, 160)}</p>
+        {/each}
+        {#if err}<p class="err">{err}</p>{/if}
+        {#each rows as r (r.account + r.id)}
+          {@const a = accts.get(r.account)}
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="row" class:unread={r.unread} class:on={open?.id === r.id && open?.account === r.account}
+            style:--c={a?.color} onclick={() => { open = { account: r.account, id: r.id }; composing = false; }}>
+            <span class="dot" aria-label={r.unread ? "Unread" : undefined}></span>
+            <div class="main">
+              <div class="top">
+                <span class="badge" title={a?.email}>{a?.email[0]}</span>
+                <span class="who">{r.from.name}{#if r.count > 1}<small>{r.count}</small>{/if}</span>
+                {#if known.has(r.from.email)}<PersonChip addr={r.from} {known} {boards} onAdded={() => {}} />{/if}
+                <span class="time">{when(r.date)}</span>
+              </div>
+              <div class="subj">{r.subject || "(no subject)"}</div>
+              <div class="snip">{r.snippet}</div>
+            </div>
+          </div>
+        {/each}
+        {#if loading}
+          <p class="lbl pad">Loading</p>
+        {:else if !rows.length && !err}
+          <p class="lbl pad">Nothing here</p>
+        {:else if hasMore}
+          <button class="btn more" onclick={() => load(true)}>Load more</button>
+        {/if}
+      </div>
+      <section class="pane">
+        {#if composing}
+          <Compose accounts={data.accounts} onClose={(sent) => { composing = false; if (sent) load(); }} />
+        {:else if open && openAcct}
+          {#key open.account + open.id}
+            <ThreadView acct={openAcct} id={open.id} {known} {boards}
+              onRead={() => { const o = open; rows = rows.map((x) => (o && x.id === o.id && x.account === o.account ? { ...x, unread: false } : x)); }}
+              onArchived={() => { const o = open; rows = rows.filter((x) => !(o && x.id === o.id && x.account === o.account)); open = null; }}
+              onAdded={(email, name) => (added = [...added, [email, name]])} />
+          {/key}
+        {/if}
+      </section>
+    </div>
+  {/if}
 </Shell>
+
+<style>
+  .seg { display: flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
+  .seg button { font: 11px var(--mono); border: 0; background: none; padding: 5px 10px; color: #666; display: flex; align-items: center; gap: 5px; }
+  .seg button + button { border-left: 1px solid var(--rule); }
+  .seg button.on { background: var(--ink); color: #fff; }
+  .seg i { width: 7px; height: 7px; border-radius: 2px; background: var(--c); }
+  .actions input { font: 13px var(--ui); border: 1px solid var(--rule); border-radius: 6px; padding: 5px 8px; width: 220px; background: #fff; }
+  .note { padding: 16px 20px; margin: 0; font-size: 14px; display: flex; align-items: center; gap: 12px; }
+  .mail { display: grid; grid-template-columns: minmax(320px, 420px) 1fr; overflow: hidden; }
+  .list { overflow: auto; border-right: 1px solid var(--rule); }
+  .pane { min-width: 0; min-height: 0; overflow: hidden; }
+  .row { display: flex; gap: 8px; padding: 9px 14px 9px 8px; border-bottom: 1px solid var(--rule); border-left: 3px solid var(--c); cursor: pointer; }
+  .row:hover { background: #f1f1ed; }
+  .row.on { background: #e9e9e4; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; margin-top: 6px; flex: none; }
+  .unread .dot { background: #2f6fdf; }
+  .main { min-width: 0; flex: 1; }
+  .top { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+  .badge { font: 9px var(--mono); text-transform: uppercase; color: #fff; background: var(--c); border-radius: 3px; width: 14px; height: 14px; display: grid; place-items: center; flex: none; }
+  .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .who small { font: 10px var(--mono); color: #888; margin-left: 4px; }
+  .unread .who, .unread .subj { font-weight: 700; }
+  .time { margin-left: auto; font: 10px var(--mono); color: #888; flex: none; }
+  .subj, .snip { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .snip { color: #888; font-size: 12px; }
+  .more { display: block; margin: 12px auto; }
+  .pad { padding: 12px 14px; margin: 0; }
+  .err { color: #c4302b; font-size: 12px; padding: 6px 14px; margin: 0; }
+</style>

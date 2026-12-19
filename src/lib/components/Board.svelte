@@ -1,5 +1,10 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
+  import { chainsOf, type Column, type FieldValue, type Task, type TaskStatus } from "#lib/sheets";
+  import { FONTS, applyFont, savedFont, type FontKey } from "#lib/fonts";
+  import BoardSheet from "./BoardSheet.svelte";
+  import RelStrings from "./RelStrings.svelte";
+  import { itemLabel, linkedIds, pinVal, progress, TYPES, type CellCtx, type ItemRef } from "./cells/meta";
   import {
     type Board as BoardData,
     type Item,
@@ -31,7 +36,7 @@
   type Gesture =
     | { t: "none" }
     | { t: "pan"; sx: number; sy: number; v0: View; moved: boolean; target: Target }
-    | { t: "drag"; id: string; sx: number; sy: number; ix: number; iy: number; moved: boolean; target: Target; check?: number }
+    | { t: "drag"; id: string; sx: number; sy: number; ix: number; iy: number; moved: boolean; target: Target; check?: number; task?: string }
     | { t: "resize"; id: string; sx: number; sy: number; w0: number; h0: number; moved: boolean }
     | { t: "string"; id: string; sx: number; sy: number }
     | { t: "pinch"; d0: number; mx: number; my: number };
@@ -56,6 +61,12 @@
     boards = [],
     github = [],
     role,
+    columns = [],
+    tasks = [],
+    people = [],
+    itemRefs = [],
+    chain = null,
+    focus = null,
   }: {
     initial: BoardData;
     canSignOut?: boolean;
@@ -70,7 +81,23 @@
     /** GitHub repos and orgs this board syncs from. */
     github?: string[];
     role?: "owner" | "editor";
+    /** The board sheet's custom columns. */
+    columns?: Column[];
+    /** Tasks on this board (cb_tasks). */
+    tasks?: Task[];
+    /** People names, for contact cells. */
+    people?: string[];
+    /** Items on the account's other boards, for "Linked rows". */
+    itemRefs?: ItemRef[];
+    /** Index of the string chain to show (nav order), or null for the whole board. */
+    chain?: number | null;
+    /** An item to select and centre on at start. */
+    focus?: string | null;
   } = $props();
+
+  type Layout = "sheet" | "split" | "board";
+  const LAYOUTS: Layout[] = ["sheet", "split", "board"];
+  const NEXT: Record<TaskStatus, TaskStatus> = { todo: "doing", doing: "done", done: "todo" };
 
   // Every content call names the board when there is one.
   const q = $derived(boardId ? `?board=${encodeURIComponent(boardId)}` : "");
@@ -93,6 +120,14 @@
   let previewing = $state<{ url: string; name: string } | null>(null);
   let toast = $state<string | null>(null);
   let ready = $state(false);
+  // svelte-ignore state_referenced_locally
+  let cols = $state.raw<Column[]>(columns);
+  // svelte-ignore state_referenced_locally
+  let boardTasks = $state.raw<Task[]>(tasks);
+  let layout = $state<Layout>("split");
+  let font = $state<FontKey>("times");
+  // The cork was hidden (sheet only) when it should have been fitted.
+  let needsFit = false;
 
   let app: HTMLDivElement;
   let container: HTMLDivElement;
@@ -141,6 +176,11 @@
     const el = container;
     const list = Object.values(items);
     if (!el) return;
+    if (!el.clientWidth) {
+      needsFit = true;
+      return;
+    }
+    needsFit = false;
     const vw = el.clientWidth;
     const vh = el.clientHeight - 90; // leave room for the toolbar
     if (list.length === 0) {
@@ -160,6 +200,27 @@
     });
   };
 
+  /** Brings one item to the middle of the cork. */
+  const centerOn = (id: string) => {
+    const it = items[id];
+    const el = container;
+    if (!it || !el?.clientWidth) return;
+    const s = Math.max(view.s, 0.5);
+    updateView({ x: el.clientWidth / 2 - (it.x + it.w / 2) * s, y: (el.clientHeight - 90) / 2 - (it.y + it.h / 2) * s, s });
+  };
+
+  const setLayout = async (l: Layout) => {
+    layout = l;
+    try {
+      localStorage.setItem("cb-layout", l);
+    } catch {}
+    if (l !== "sheet") {
+      await tick();
+      if (needsFit) fit();
+      else if (selected) centerOn(selected);
+    }
+  };
+
   const zoomAt = (cx: number, cy: number, factor: number) => {
     const v = view;
     const s = clampS(v.s * factor);
@@ -169,6 +230,11 @@
   };
 
   onMount(() => {
+    font = savedFont();
+    if (boardId) {
+      const l = localStorage.getItem("cb-layout");
+      if (l === "sheet" || l === "split" || l === "board") layout = l;
+    }
     const saved = localStorage.getItem(viewKey);
     let restored = false;
     if (saved) {
@@ -184,6 +250,20 @@
     }
     if (!restored) fit();
     ready = true;
+  });
+
+  // ?item=… selects that item and brings it into view, also on later navigations.
+  let lastFocus: string | null = null;
+  $effect(() => {
+    const f = focus;
+    if (!ready || !f || f === lastFocus) return;
+    lastFocus = f;
+    untrack(() => {
+      if (!items[f]) return;
+      selected = f;
+      selectedLink = null;
+      tick().then(() => centerOn(f));
+    });
   });
 
   $effect(() => {
@@ -227,6 +307,14 @@
         const board = (await api("GET", `/api/board${q}`)) as BoardData;
         updateItems(() => Object.fromEntries(board.items.map((i) => [i.id, i])));
         links = board.links;
+        if (boardId) {
+          const [t, c] = (await Promise.all([
+            api("GET", `/api/tasks?board=${encodeURIComponent(boardId)}`),
+            api("GET", `/api/columns?scope=${encodeURIComponent(`board:${boardId}`)}`),
+          ])) as [{ tasks: Task[] }, { columns: Column[] }];
+          boardTasks = t.tasks;
+          cols = c.columns;
+        }
       } catch (e) {
         // The board was deleted, or you were taken off it.
         if (boardId && e instanceof ApiError && e.status === 404) window.location.href = "/";
@@ -268,6 +356,119 @@
       save(created);
     }
   };
+
+  /** One custom column value; null clears it. The server merges key by key. */
+  const patchField = (id: string, colId: string, v: FieldValue | null) => {
+    const it = items[id];
+    if (!it) return;
+    const f = { ...(it.f ?? {}) };
+    if (v == null) delete f[colId];
+    else f[colId] = v;
+    patchLocal(id, { f });
+    save(api("PATCH", `/api/items/${id}${q}`, { f: { [colId]: v } }));
+  };
+
+  /** Renames an item: its first line. */
+  const setTitle = (id: string, title: string) => {
+    const it = items[id];
+    if (!it) return;
+    const lines = it.text.split("\n");
+    lines[0] = title.trim();
+    patchItem(id, { text: lines.join("\n") });
+  };
+
+  // ---------- tasks on pins ----------
+
+  const setTask = (t: Task) => (boardTasks = boardTasks.map((x) => (x.id === t.id ? t : x)));
+
+  const cycleTask = async (t: Task) => {
+    setTask({ ...t, status: NEXT[t.status] });
+    try {
+      setTask((await send("PATCH", `/api/tasks/${encodeURIComponent(t.id)}`, { status: NEXT[t.status] })) as Task);
+    } catch (e) {
+      setTask(t);
+      say(e instanceof Error ? e.message : "Couldn't save that task.");
+    }
+  };
+
+  const addTask = async (itemId: string) => {
+    if (!boardId) return;
+    const title = prompt("New task")?.trim();
+    if (!title) return;
+    try {
+      const t = (await send("POST", "/api/tasks", { title, boardId, itemId })) as Task;
+      boardTasks = [...boardTasks, t];
+    } catch (e) {
+      say(e instanceof Error ? e.message : "Couldn't add the task.");
+    }
+  };
+
+  const tasksByItem = $derived.by(() => {
+    const m = new Map<string, Task[]>();
+    for (const t of boardTasks) if (t.itemId) m.set(t.itemId, [...(m.get(t.itemId) ?? []), t]);
+    return m;
+  });
+
+  const addOption = (c: Column, opt: string) => {
+    const options = [...new Set([...c.options, opt])];
+    cols = cols.map((x) => (x.id === c.id ? { ...x, options } : x));
+    send("PATCH", `/api/columns/${encodeURIComponent(c.id)}`, { options }).catch(() => {});
+  };
+
+  /** A sheet row is a new card on the cork. */
+  const addRow = async () => {
+    const item = newItem("card", { w: 250, h: 130, color: "white", pin: "red", rot: tilt() / 2, text: "New card" });
+    addItem(item);
+    await tick();
+    const el = document.querySelector<HTMLInputElement>(`[data-row-title="${item.id}"]`);
+    el?.focus();
+    el?.select();
+  };
+
+  const selectRow = (id: string) => {
+    selected = id;
+    selectedLink = null;
+    centerOn(id);
+  };
+
+  // ---------- chains, progress, pin tags ----------
+
+  const chainIds = $derived.by(() => {
+    if (chain == null) return null;
+    const c = chainsOf(Object.keys(items), links.map((l) => ({ from: l.from, to: l.to })))[chain];
+    return c ? new Set(c) : null;
+  });
+  // Named the way the sidebar names it.
+  const chainName = $derived.by(() => {
+    if (!chainIds) return "";
+    const its = [...chainIds].sort().map((id) => items[id]);
+    const head = its.find((i) => i.kind === "card") ?? its[0];
+    return head.text.split("\n")[0].split(/[:—]/)[0].trim().slice(0, 40) || "Chain";
+  });
+  const rows = $derived(Object.values(items).filter((i) => !chainIds || chainIds.has(i.id)));
+  const relCols = $derived(cols.filter((c) => c.type === "relation"));
+
+  const rollupFor = (id: string) => {
+    const linked = linkedIds(id, items[id]?.f, relCols, Object.values(items));
+    return progress(boardTasks.filter((t) => t.itemId && linked.has(t.itemId)));
+  };
+
+  const tagsFor = (it: Item) =>
+    cols.flatMap((c) => {
+      const v = pinVal(c, it.f?.[c.id], c.type === "rollup" ? rollupFor(it.id) : null);
+      return v ? [{ text: `${TYPES[c.type].icon} ${c.name} · ${v}` }] : [];
+    });
+
+  const ctx = $derived<CellCtx>({
+    people,
+    boards,
+    items: [
+      ...Object.values(items).map((i) => ({ id: i.id, boardId: boardId ?? "", kind: i.kind, label: itemLabel(i) })),
+      ...itemRefs.filter((r) => r.boardId !== boardId),
+    ],
+    rollup: rollupFor,
+    uploadBoard: boardId,
+  });
 
   const deleteItem = (id: string) => {
     updateItems((cur) => {
@@ -528,7 +729,8 @@
         const it = items[target.id];
         // A tap on a to-do checkbox ticks it; a drag from it still moves the card.
         const box = node.closest<HTMLElement>("[data-todo-line]")?.dataset.todoLine;
-        gesture = { t: "drag", id: target.id, sx: p.x, sy: p.y, ix: it.x, iy: it.y, moved: false, target, check: box ? Number(box) : undefined };
+        const task = node.closest<HTMLElement>("[data-task-id]")?.dataset.taskId;
+        gesture = { t: "drag", id: target.id, sx: p.x, sy: p.y, ix: it.x, iy: it.y, moved: false, target, check: box ? Number(box) : undefined, task };
       } else {
         gesture = { t: "pan", sx: p.x, sy: p.y, v0: view, moved: false, target };
       }
@@ -628,6 +830,11 @@
       if (it) patchItem(g.id, { text: toggleTodo(it.text, g.check) });
       return;
     }
+    if (g.t === "drag" && !g.moved && g.task && e.type === "pointerup") {
+      const t = boardTasks.find((x) => x.id === g.task);
+      if (t) cycleTask(t);
+      return;
+    }
     if ((g.t === "drag" || g.t === "pan") && !g.moved && e.type === "pointerup") onTap(g.target);
   };
 
@@ -694,6 +901,8 @@
       stringMode = null;
       selected = null;
       selectedLink = null;
+    } else if (boardId && layout === "sheet") {
+      // Nothing on the cork to act on.
     } else if (e.key === "Delete" || e.key === "Backspace") {
       if (selected) deleteItem(selected);
       else if (selectedLink) deleteLink(selectedLink);
@@ -849,7 +1058,7 @@
 
 <svelte:window onkeydown={onKey} onpaste={onPaste} onpointerdown={dismissConnectionPicker} />
 
-<div bind:this={app} class="app{boardId ? ' has-board' : ''}">
+{#snippet cork()}
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     bind:this={container}
@@ -874,12 +1083,16 @@
             stringFrom={(visibleDraft?.from ?? stringMode?.from) === it.id}
             scale={view.s}
             {fileBase}
+            dim={!!chainIds && !chainIds.has(it.id)}
+            tasks={tasksByItem.get(it.id)}
+            tags={boardId ? tagsFor(it) : []}
             onOpenContact={() => (editing = it.id)}
             onCopyEmail={copyEmail}
           />
         {/each}
       </div>
       <Strings {items} {links} {selectedLink} draft={visibleDraft} />
+      {#if boardId}<RelStrings {items} columns={cols} />{/if}
       <div class="layer-pins">
         {#each sorted as it (it.id)}
           {@const p = pinPoint(it)}
@@ -904,49 +1117,20 @@
   </div>
   <div class="frame" aria-hidden="true"></div>
 
-  {#if boardId}
-    <div class="boardbar" hidden={!!stringMode}>
-      <a class="chip" href="/">← Boards</a>
-      {#if boardName}
-        <select
-          class="boardbar-name"
-          title="Switch board"
-          aria-label="Switch board"
-          value={boardId}
-          onchange={(e) => {
-            if (e.currentTarget.value !== boardId) window.location.href = `/b/${encodeURIComponent(e.currentTarget.value)}`;
-          }}
-        >
-          {#each boards.length ? boards : [{ id: boardId ?? "", name: boardName }] as b (b.id)}
-            <option value={b.id}>{b.name}</option>
-          {/each}
-        </select>
+  {#if !boardId}
+    <div class="topbar" hidden={!!stringMode}>
+      <button class="chip" onclick={fit} aria-keyshortcuts="0" title="Show everything (0)">Fit</button>
+      <button class="chip" onclick={organize} aria-keyshortcuts="O" title="Arrange as a graph, most-connected in the middle (O)">Organize</button>
+      <button class="chip" onclick={() => importInput?.click()} aria-keyshortcuts="I" title="Add notes from a board file (I)">Import</button>
+      <button class="chip" onclick={exportBoard} aria-keyshortcuts="E" title="Download the board as a file (E)">Export</button>
+      {#if accountLink}
+        <a class="chip" href="/account" title="MCP credentials">Account</a>
+      {/if}
+      {#if canSignOut}
+        <button class="chip" onclick={signOut}>Sign out</button>
       {/if}
     </div>
   {/if}
-
-  <div class="topbar" hidden={!!stringMode}>
-    <button class="chip" onclick={fit} aria-keyshortcuts="0" title="Show everything (0)">Fit</button>
-    <button class="chip" onclick={organize} aria-keyshortcuts="O" title="Arrange as a graph, most-connected in the middle (O)">Organize</button>
-    <button class="chip" onclick={() => importInput?.click()} aria-keyshortcuts="I" title="Add notes from a board file (I)">Import</button>
-    <button class="chip" onclick={exportBoard} aria-keyshortcuts="E" title="Download the board as a file (E)">Export</button>
-    {#if boardId && github.length}
-      <button class="chip" onclick={syncGithub} disabled={syncing} title="Pull open issues and PRs from {github.join(', ')}">
-        {syncing ? "Syncing…" : "Sync GitHub"}
-      </button>
-    {/if}
-    {#if boardId}
-      {@const shareTitle = role === "owner" ? "Share codes and members" : "Members"}
-      <a class="chip" href="/b/{encodeURIComponent(boardId)}/share" title={shareTitle}>Share</a>
-    {/if}
-    {#if accountLink}
-      <a class="chip" href="/people" title="Everyone across your boards">People</a>
-      <a class="chip" href="/account" title="MCP credentials">Account</a>
-    {/if}
-    {#if canSignOut}
-      <button class="chip" onclick={signOut}>Sign out</button>
-    {/if}
-  </div>
 
   {#if stringMode}
     <div class="hint">
@@ -955,15 +1139,12 @@
     </div>
   {/if}
 
-  {#if toast}
-    <div class="toast">{toast}</div>
-  {/if}
-
   {#if (sel || selectedLink) && !stringMode}
     <div class="actions">
       {#if sel}
         {@const url = sel.fileId ? null : firstUrl(sel.text)}
         <button onclick={() => (editing = sel.id)}>Edit</button>
+        {#if boardId}<button onclick={() => addTask(sel.id)}>+ Task</button>{/if}
         {#if sel.kind === "note"}
           <button
             onclick={() =>
@@ -996,10 +1177,6 @@
         <button class="danger" onclick={() => deleteLink(linkId)}>Cut string</button>
       {/if}
     </div>
-  {/if}
-
-  {#if previewing}
-    <FilePreview {...previewing} onClose={() => (previewing = null)} />
   {/if}
 
   {#if connectionDrop}
@@ -1058,6 +1235,77 @@
       String
     </button>
   </nav>
+{/snippet}
+
+<div bind:this={app} class={boardId ? "bwrap" : "app"}>
+  {#if boardId}
+    <header class="pagehead bhead">
+      <h1>
+        {#if chainIds}<a href="/b/{encodeURIComponent(boardId)}">{boardName}</a> <span class="crumb">› ⌁ {chainName}</span>{:else}{boardName}{/if}
+      </h1>
+      <div class="seg" role="group" aria-label="View">
+        {#each LAYOUTS as l (l)}
+          <button class:on={layout === l} aria-pressed={layout === l} onclick={() => setLayout(l)}>{l[0].toUpperCase() + l.slice(1)}</button>
+        {/each}
+      </div>
+      <div class="tools">
+        <button class="btn" onclick={fit} aria-keyshortcuts="0" title="Show everything (0)">Fit</button>
+        <button class="btn" onclick={organize} aria-keyshortcuts="O" title="Arrange as a graph, most-connected in the middle (O)">Organize</button>
+        <select class="btn" bind:value={font} onchange={() => applyFont(font, true)} title="Board font" aria-label="Board font">
+          {#each Object.entries(FONTS) as [key, f] (key)}<option value={key}>{f.label}</option>{/each}
+        </select>
+        {#if github.length}
+          <button class="btn" onclick={syncGithub} disabled={syncing} title="Pull open issues and PRs from {github.join(', ')}">{syncing ? "Syncing…" : "Sync GitHub"}</button>
+        {/if}
+        <a class="btn" href="/b/{encodeURIComponent(boardId)}/share" title={role === "owner" ? "Share codes and members" : "Members"}>Share</a>
+        <details class="more">
+          <summary class="btn" title="More">⋯</summary>
+          <div class="menu">
+            <button onclick={() => importInput?.click()} aria-keyshortcuts="I" title="Add notes from a board file (I)">Import</button>
+            <button onclick={exportBoard} aria-keyshortcuts="E" title="Download the board as a file (E)">Export</button>
+          </div>
+        </details>
+      </div>
+    </header>
+    <div class="work l-{layout}">
+      {#if layout !== "board"}
+        <div class="sheetpane">
+          <BoardSheet
+            {rows}
+            {items}
+            {links}
+            columns={cols}
+            tasks={boardTasks}
+            {ctx}
+            scope={`board:${boardId}`}
+            {selected}
+            onselect={selectRow}
+            onopen={(id) => (editing = id)}
+            ontitle={setTitle}
+            onfield={patchField}
+            oncolumns={(c) => (cols = c)}
+            onaddoption={addOption}
+            onaddrow={addRow}
+            onaddtask={addTask}
+            oncycle={cycleTask}
+          />
+        </div>
+      {/if}
+      <div class="app embedded" hidden={layout === "sheet"}>
+        {@render cork()}
+      </div>
+    </div>
+  {:else}
+    {@render cork()}
+  {/if}
+
+  {#if toast}
+    <div class="toast">{toast}</div>
+  {/if}
+
+  {#if previewing}
+    <FilePreview {...previewing} onClose={() => (previewing = null)} />
+  {/if}
 
   <input
     bind:this={photoInput}
@@ -1104,3 +1352,30 @@
     <EditDialog item={editItem} onCancel={cancelEdit} onSave={saveEdit} />
   {/if}
 </div>
+
+<style>
+  .bwrap { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--panel); color: var(--ink); }
+  .bhead { gap: 12px; }
+  .bhead h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .bhead h1 a { color: inherit; text-decoration: none; }
+  .crumb { color: #888; font-weight: 400; }
+  .seg { margin-left: auto; display: flex; border: 1px solid var(--ink); border-radius: 6px; overflow: hidden; flex: none; }
+  .seg button { padding: 4px 11px; font: 12px var(--mono); background: none; border: 0; color: inherit; }
+  .seg button.on { background: var(--ink); color: #fff; }
+  .tools { display: flex; gap: 6px; align-items: center; flex: none; }
+  .tools .btn { padding: 3px 9px; border-color: var(--rule); }
+  .tools .btn:hover { border-color: var(--ink); }
+  .tools select.btn { max-width: 120px; }
+  .more { position: relative; }
+  .more summary { list-style: none; }
+  .more summary::-webkit-details-marker { display: none; }
+  .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; display: grid; min-width: 120px; background: #fff; border: 1px solid var(--ink); border-radius: 6px; box-shadow: 0 10px 40px #0002; padding: 4px; }
+  .menu button { text-align: left; background: none; border: 0; padding: 6px 8px; font: 13px var(--ui); color: inherit; border-radius: 4px; }
+  .menu button:hover { background: #f0f0ec; }
+  .work { flex: 1; min-height: 0; display: grid; }
+  .work.l-split { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+  .work.l-sheet, .work.l-board { grid-template-columns: minmax(0, 1fr); }
+  .sheetpane { overflow: auto; min-width: 0; }
+  .l-split .sheetpane { border-right: 1px solid var(--rule); }
+  .app.embedded { position: relative; overflow: hidden; min-width: 0; }
+</style>

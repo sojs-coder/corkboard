@@ -5,6 +5,7 @@ import { accountsConfig } from "#lib/accounts/config";
 import { accountsReady } from "#lib/accounts/db";
 import { listTokens } from "#lib/accounts/service";
 import { canStoreTokens, githubAccount } from "#lib/accounts/github";
+import { googleAccounts, googleConfigured } from "#lib/google/auth";
 
 export const load: PageServerLoad = async () => {
   const cfg = accountsConfig();
@@ -15,5 +16,9 @@ export const load: PageServerLoad = async () => {
   return { unavailable: false as const, email: account.email, initialTokens: await listTokens(account.id),
     github: await githubAccount(account.id),
     canStoreGithub: canStoreTokens(),
+    google: {
+      configured: googleConfigured(),
+      accounts: googleConfigured() ? (await googleAccounts(account.id)).map((g) => ({ id: g.id, email: g.email })) : [],
+    },
   };
 };

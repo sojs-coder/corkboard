@@ -9,11 +9,16 @@
     initialTokens,
     github: initialGithub,
     canStoreGithub,
+    google: initialGoogle,
+    googleResult = null,
   }: {
     email: string;
     initialTokens: TokenInfo[];
     github: { login: string } | null;
     canStoreGithub: boolean;
+    google: { configured: boolean; accounts: { id: string; email: string }[] };
+    /** ?google= after connecting: the email, or "failed". */
+    googleResult?: string | null;
   } = $props();
 
   const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "never");
@@ -21,6 +26,7 @@
   // Seeded once from the server-rendered props, then owned locally (as useState did).
   let tokens = $state(untrack(() => initialTokens));
   let github = $state(untrack(() => initialGithub));
+  let googleAccts = $state(untrack(() => initialGoogle.accounts));
   let ghToken = $state("");
   let name = $state("");
   let fresh = $state<{ label: string; secret: string } | null>(null);
@@ -58,6 +64,12 @@
       await reload();
     });
 
+  const removeGoogle = (id: string) =>
+    run(async () => {
+      await call("DELETE", `/api/google/accounts/${encodeURIComponent(id)}`);
+      googleAccts = googleAccts.filter((a) => a.id !== id);
+    });
+
   const signOut = (everywhere: boolean) =>
     run(async () => {
       await call("POST", "/api/logout", { everywhere });
@@ -71,10 +83,6 @@
 </script>
 
 <div class="account-card">
-  <p>
-    <a href="/">← Boards</a>
-  </p>
-  <h1>Account</h1>
   <p class="account-muted">Signed in as {email}</p>
 
   {#if fresh}
@@ -128,6 +136,26 @@
     {/each}
     {#if !tokens.length}<li class="account-muted">None yet.</li>{/if}
   </ul>
+
+  <h2>Google</h2>
+  {#if googleResult === "failed"}
+    <p class="login-error">Couldn't connect that Google account.</p>
+  {:else if googleResult}
+    <p class="account-muted">Connected {googleResult}.</p>
+  {/if}
+  {#if initialGoogle.configured}
+    <ul class="account-list">
+      {#each googleAccts as g (g.id)}
+        <li>
+          <span>{g.email}</span>
+          <button disabled={busy} onclick={() => removeGoogle(g.id)}>Remove</button>
+        </li>
+      {/each}
+    </ul>
+    <p><a href="/api/google/connect">+ Connect Google account</a></p>
+  {:else}
+    <p class="account-muted">Needs GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and SECRETS_KEY on the server.</p>
+  {/if}
 
   <h2>GitHub</h2>
   {#if github}

@@ -79,6 +79,7 @@ const sharedScope: BoardScope = {
 /** Every board the credential's account belongs to; membership is checked on each open. */
 function accountScope(accountId: string): BoardScope {
   return {
+    accountId,
     open: async (board) => (await boardStoreFor(accountId, board ?? null))?.store ?? null,
     list: async () => {
       const [boards, def] = await Promise.all([listBoards(accountId), defaultBoard(accountId)]);

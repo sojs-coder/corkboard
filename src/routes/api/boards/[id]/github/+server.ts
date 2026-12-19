@@ -15,7 +15,7 @@ export const POST: RequestHandler = async ({ request: req, params }) => {
   if (!found) return fail(404, "Not found");
   const targets = await boardTargets(id);
   if (!targets.length) return fail(400, "This board isn't linked to any GitHub repos yet. Add them under Share.");
-  const r = await syncBoard(access.account.id, found.store, targets);
+  const r = await syncBoard(access.account.id, found.store, targets, id);
   if (r === "no-token") return fail(400, "Add a GitHub token on your Account page first.");
   if (r === "bad-token") return fail(400, "GitHub refused your token. Replace it on your Account page.");
   return Response.json(r, { headers: NO_STORE });

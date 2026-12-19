@@ -206,7 +206,14 @@ export function describe(board: Board, id: string, maxStrings: number) {
     .map((l) => {
       const other = l.from === id ? l.to : l.from;
       const o = byId.get(other);
-      return { stringId: l.id, otherId: other, otherKind: o?.kind, otherLabel: o ? label(o) : "", color: l.color };
+      return {
+        stringId: l.id,
+        otherId: other,
+        otherKind: o?.kind,
+        otherLabel: o ? label(o) : "",
+        otherText: o?.text ?? "",
+        color: l.color,
+      };
     });
   const split = item.kind === "card" ? splitText(item.text) : undefined;
   return {
@@ -282,9 +289,20 @@ export function neighborhood(board: Board, startId: string, maxHops: number, max
   const items = [...hops.entries()]
     .map(([id, h]) => {
       const it = byId.get(id)!;
-      return { id, kind: it.kind, label: label(it), hops: h };
+      return { id, kind: it.kind, label: label(it), line: it.text, hops: h };
     })
     .sort((a, b) => a.hops - b.hops || a.id.localeCompare(b.id));
+  const connections = (connections: { id: string; a: string; b: string; color: string }[]) => connections.map((edge) => {
+    const from = byId.get(edge.a)!;
+    const to = byId.get(edge.b)!;
+    return {
+      id: edge.id,
+      line: `${label(from) || from.text} ↔ ${label(to) || to.text}`,
+      from: { id: from.id, kind: from.kind, line: from.text },
+      to: { id: to.id, kind: to.kind, line: to.text },
+      color: edge.color,
+    };
+  });
   const seen = new Set<string>();
   const edges: { id: string; a: string; b: string; color: string }[] = [];
   let edgesToOmitted = 0;
@@ -314,6 +332,7 @@ export function neighborhood(board: Board, startId: string, maxHops: number, max
     maxEdges,
     items,
     edges: shown,
+    connections: connections(shown),
     itemsReturned: items.length,
     itemsTruncated: truncatedByItems || moreBeyondHops,
     truncatedByItemLimit: truncatedByItems,

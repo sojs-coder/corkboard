@@ -4,6 +4,9 @@ import { boardStoreFor, currentAccount } from "#lib/access";
 import { listBoards } from "#lib/accounts/boards";
 import { accountsConfig } from "#lib/accounts/config";
 import { accountsReady } from "#lib/accounts/db";
+import { contactNames } from "#lib/accounts/contacts";
+import { itemRefs } from "#lib/accounts/itemRefs";
+import { listColumns, listTasks } from "#lib/accounts/sheets";
 import { isId } from "#lib/validate";
 
 /** One board, for its members only; anyone else gets a plain 404. */
@@ -18,6 +21,12 @@ export const load: PageServerLoad = async ({ params }) => {
   const boards = found ? await listBoards(account.id) : [];
   const info = boards.find((b) => b.id === id);
   if (!found || !info) error(404, "Not found");
+  const [columns, tasks, people, refs] = await Promise.all([
+    listColumns(account.id, `board:${id}`),
+    listTasks(account.id, { boardId: id }),
+    contactNames(account.id),
+    itemRefs(account.id),
+  ]);
   return {
     unavailable: false as const,
     board: await found.store.getBoard(),
@@ -27,5 +36,10 @@ export const load: PageServerLoad = async ({ params }) => {
     boards: boards.map((b) => ({ id: b.id, name: b.name })),
     role: found.role,
     fileBase: `/api/v2/boards/${encodeURIComponent(id)}/files`,
+    columns,
+    tasks,
+    people: people.map((p) => p.name),
+    // Other boards' items, for "Linked rows"; this board's come live from the board itself.
+    itemRefs: refs.filter((r) => r.boardId !== id),
   };
 };
