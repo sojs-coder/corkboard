@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Column, Fields, Scope, Task, TaskGithub, TaskGoogle, TaskStatus } from "../sheets";
-import { chainsOf, cleanFields, isDate, TASK_STATUSES } from "../sheets";
+import { cleanFields, isDate, sectionsOf, TASK_STATUSES } from "../sheets";
 import { contactKey } from "../contacts";
 import { pool } from "./db";
 
@@ -196,17 +196,19 @@ export async function setPersonFields(accountId: string, name: string, fields: F
 
 // ---- sidebar -------------------------------------------------------------------
 
-export type NavBoard = { id: string; name: string; color: string; role: string; chains: { name: string; size: number; ids: string[] }[] };
+/** A section is governed by a card (see sectionsOf); size counts what's attached, not the card. */
+export type NavBoard = { id: string; name: string; color: string; role: string; sections: { card: string; name: string; size: number }[] };
 export type Nav = { boards: NavBoard[]; openTasks: number; people: number };
 
-/** Boards (with their string chains), open task count and people count for the sidebar. */
+/** Boards (with their card sections), open task count and people count for the sidebar. */
 export async function nav(accountId: string): Promise<Nav> {
   const [boards, items, links, open, people] = await Promise.all([
     pool().query<{ id: string; name: string; color: string; role: string }>(
       `select b.id, b.name, b.color, m.role from cb_board_members m join cb_boards b on b.id = m.board_id where m.account_id = $1 order by b.created_at, b.id`,
       [accountId]),
-    pool().query<{ board_id: string; id: string; kind: string; text: string }>(
-      `select i.board_id, i.id, i.data->>'kind' as kind, left(coalesce(i.data->>'text', ''), 80) as text from cb_items i
+    pool().query<{ board_id: string; id: string; kind: string; text: string; x: number; y: number }>(
+      `select i.board_id, i.id, i.data->>'kind' as kind, left(coalesce(i.data->>'text', ''), 200) as text,
+         coalesce((i.data->>'x')::float, 0) as x, coalesce((i.data->>'y')::float, 0) as y from cb_items i
        where i.board_id in (select board_id from cb_board_members where account_id = $1)`, [accountId]),
     pool().query<{ board_id: string; from_id: string; to_id: string }>(
       `select board_id, from_id, to_id from cb_links where board_id in (select board_id from cb_board_members where account_id = $1)`, [accountId]),
@@ -218,16 +220,8 @@ export async function nav(accountId: string): Promise<Nav> {
   return {
     boards: boards.rows.map((b) => {
       const its = items.rows.filter((i) => i.board_id === b.id);
-      const byId = new Map(its.map((i) => [i.id, i]));
-      const chains = chainsOf(its.map((i) => i.id), links.rows.filter((l) => l.board_id === b.id).map((l) => ({ from: l.from_id, to: l.to_id })));
-      return {
-        ...b,
-        chains: chains.map((ids) => {
-          // Named after its first card, else its first item's first line.
-          const head = ids.map((id) => byId.get(id)!).find((i) => i.kind === "card") ?? byId.get(ids[0])!;
-          return { name: head.text.split("\n")[0].split(/[:—]/)[0].trim().slice(0, 40) || "Chain", size: ids.length, ids };
-        }),
-      };
+      const secs = sectionsOf(its, links.rows.filter((l) => l.board_id === b.id).map((l) => ({ from: l.from_id, to: l.to_id })));
+      return { ...b, sections: secs.map((s) => ({ card: s.card, name: s.name.slice(0, 40), size: s.ids.length - 1 })) };
     }),
     openTasks: open.rows[0].n,
     people: people.rows[0].n,

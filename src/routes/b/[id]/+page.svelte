@@ -6,10 +6,7 @@
   import type { PageProps } from "./$types";
 
   let { data }: PageProps = $props();
-  const chain = $derived.by(() => {
-    const c = page.url.searchParams.get("chain");
-    return c != null && /^\d+$/.test(c) ? Number(c) : null;
-  });
+  const card = $derived(page.url.searchParams.get("card"));
   const focus = $derived(page.url.searchParams.get("item"));
 </script>
 
@@ -32,7 +29,7 @@
         tasks={data.tasks}
         people={data.people}
         itemRefs={data.itemRefs}
-        {chain}
+        {card}
         {focus}
       />
     {/key}

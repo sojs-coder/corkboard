@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
   import { invalidate } from "$app/navigation";
-  import { chainsOf, type Column, type FieldValue, type Task, type TaskStatus } from "#lib/sheets";
+  import { sectionsOf, type Column, type FieldValue, type Task, type TaskStatus } from "#lib/sheets";
   import { FONTS, applyFont, savedFont, type FontKey } from "#lib/fonts";
   import BoardSheet from "./BoardSheet.svelte";
   import RelStrings from "./RelStrings.svelte";
@@ -66,7 +66,7 @@
     tasks = [],
     people = [],
     itemRefs = [],
-    chain = null,
+    card = null,
     focus = null,
   }: {
     initial: BoardData;
@@ -90,8 +90,8 @@
     people?: string[];
     /** Items on the account's other boards, for "Linked rows". */
     itemRefs?: ItemRef[];
-    /** Index of the string chain to show (nav order), or null for the whole board. */
-    chain?: number | null;
+    /** The card whose section to show (see sectionsOf), or null for the whole board. */
+    card?: string | null;
     /** An item to select and centre on at start. */
     focus?: string | null;
   } = $props();
@@ -347,14 +347,14 @@
     };
     const created = api("POST", `/api/items${q}`, item);
     if (from) {
-      save(created.then(() => {
+      return save(created.then(() => {
         show();
         if (items[from]) addLink(from, item.id);
         else say("Item added. The starting pin was removed.");
       }));
     } else {
       show();
-      save(created);
+      return save(created);
     }
   };
 
@@ -420,8 +420,17 @@
 
   /** A sheet row is a new card on the cork. */
   const addRow = async () => {
-    const item = newItem("card", { w: 250, h: 130, color: "white", pin: "red", rot: tilt() / 2, text: "New card" });
-    addItem(item);
+    // Inside a card's section, a new row is a note tied to that card; otherwise a new card.
+    const head = section ? items[section.card] : null;
+    const item = head
+      ? newItem("note", { w: 220, h: 160, color: "yellow", pin: "red", rot: tilt(), text: "New note" },
+          { x: head.x + head.w + 160 + (Math.random() - 0.5) * 80, y: head.y + head.h / 2 + (Math.random() - 0.5) * 160 })
+      : newItem("card", { w: 250, h: 130, color: "white", pin: "red", rot: tilt() / 2, text: "New card" });
+    if (head) {
+      // Tied once the server has it, so the string's foreign key holds.
+      await addItem(item, false, head.id);
+      invalidate("app:nav");
+    } else addItem(item);
     await tick();
     const el = document.querySelector<HTMLInputElement>(`[data-row-title="${item.id}"]`);
     el?.focus();
@@ -436,19 +445,17 @@
 
   // ---------- chains, progress, pin tags ----------
 
-  const chainIds = $derived.by(() => {
-    if (chain == null) return null;
-    const c = chainsOf(Object.keys(items), links.map((l) => ({ from: l.from, to: l.to })))[chain];
-    return c ? new Set(c) : null;
+  // The section the card governs; a card with nothing tied yet is still its own (one-row) section.
+  const section = $derived.by(() => {
+    if (card == null || !items[card]) return null;
+    const s = sectionsOf(Object.values(items), links).find((x) => x.card === card);
+    const [first, ...rest] = items[card].text.split("\n");
+    return s ?? { card, name: first.trim() || "Untitled card", description: rest.join("\n").trim(), ids: [card] };
   });
-  // Named the way the sidebar names it.
-  const chainName = $derived.by(() => {
-    if (!chainIds) return "";
-    const its = [...chainIds].sort().map((id) => items[id]);
-    const head = its.find((i) => i.kind === "card") ?? its[0];
-    return head.text.split("\n")[0].split(/[:—]/)[0].trim().slice(0, 40) || "Chain";
-  });
-  const rows = $derived(Object.values(items).filter((i) => !chainIds || chainIds.has(i.id)));
+  const chainIds = $derived(section ? new Set(section.ids) : null);
+  const chainName = $derived(section?.name ?? "");
+  // In a section, its card comes first.
+  const rows = $derived(Object.values(items).filter((i) => !chainIds || chainIds.has(i.id)).sort((a, b) => (a.id === card ? -1 : b.id === card ? 1 : 0)));
   const relCols = $derived(cols.filter((c) => c.type === "relation"));
 
   const rollupFor = (id: string) => {
@@ -1270,6 +1277,7 @@
         </details>
       </div>
     </header>
+    {#if section?.description}<p class="secdesc">{section.description}</p>{/if}
     <div class="work l-{layout}">
       {#if layout !== "board"}
         <div class="sheetpane">
@@ -1362,6 +1370,7 @@
   .bhead h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .bhead h1 a { color: inherit; text-decoration: none; }
   .crumb { color: #888; font-weight: 400; }
+  .secdesc { margin: 0; padding: 8px 20px; border-bottom: 1px solid var(--rule); font-size: 13px; color: #555; white-space: pre-wrap; max-height: 5.5em; overflow: auto; flex: none; }
   .seg { margin-left: auto; display: flex; border: 1px solid var(--ink); border-radius: 6px; overflow: hidden; flex: none; }
   .seg button { padding: 4px 11px; font: 12px var(--mono); background: none; border: 0; color: inherit; }
   .seg button.on { background: var(--ink); color: #fff; }

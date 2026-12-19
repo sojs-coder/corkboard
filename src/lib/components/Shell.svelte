@@ -10,7 +10,7 @@
   let { children }: { children: Snippet } = $props();
   const nav = $derived(page.data.nav as Nav | null);
   const path = $derived(page.url.pathname);
-  const chain = $derived(page.url.searchParams.get("chain"));
+  const card = $derived(page.url.searchParams.get("card"));
 
   let naming = $state(false);
   let newName = $state("");
@@ -52,13 +52,13 @@
     <div class="lbl">Boards</div>
     {#each nav?.boards ?? [] as b (b.id)}
       {@const here = path === `/b/${b.id}`}
-      <a class="nav" class:on={here && chain == null} href="/b/{encodeURIComponent(b.id)}">
+      <a class="nav" class:on={here && card == null} href="/b/{encodeURIComponent(b.id)}">
         <button class="dot" style:background={b.color} title="Change color" aria-label="Change {b.name}'s color"
           onclick={(e) => { e.preventDefault(); e.stopPropagation(); recolor(b.id, b.color); }}></button>
         {b.name}
       </a>
-      {#each b.chains as c, k (k)}
-        <a class="nav chain" class:on={here && chain === String(k)} href="/b/{encodeURIComponent(b.id)}?chain={k}">⌁ {c.name}<small>{c.size}</small></a>
+      {#each b.sections as s (s.card)}
+        <a class="nav chain" class:on={here && card === s.card} href="/b/{encodeURIComponent(b.id)}?card={encodeURIComponent(s.card)}">⌁ {s.name}<small>{s.size}</small></a>
       {/each}
     {/each}
     {#if naming}

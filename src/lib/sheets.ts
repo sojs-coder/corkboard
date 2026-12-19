@@ -121,28 +121,48 @@ export function cleanColumnInput(input: unknown): { name: string; type: ColumnTy
   return { name, type, options };
 }
 
-/** Connected groups of 3+ items tied by strings: each is a "chain" sheet. Deterministic order. */
-export function chainsOf(itemIds: string[], links: { from: string; to: string }[]): string[][] {
-  const adj = new Map<string, string[]>(itemIds.map((id) => [id, []]));
+export type Section = { card: string; name: string; description: string; ids: string[] };
+
+/**
+ * A board's sections, each governed by a card: the card's first line names it, the rest describes it,
+ * and it holds everything tied to the card by string, directly or through other non-card items.
+ * Another card is a boundary (it heads its own section). An item reachable from several cards
+ * belongs to the nearest (by strings; ties go to all of them). Cards with nothing tied are left out.
+ * Ordered top to bottom, then left to right, as they sit on the cork.
+ */
+export function sectionsOf(
+  items: { id: string; kind: string; text: string; x?: number; y?: number }[],
+  links: { from: string; to: string }[],
+): Section[] {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  const adj = new Map<string, string[]>(items.map((i) => [i.id, []]));
   for (const l of links) {
     adj.get(l.from)?.push(l.to);
     adj.get(l.to)?.push(l.from);
   }
-  const seen = new Set<string>();
-  const out: string[][] = [];
-  for (const start of [...itemIds].sort()) {
-    if (seen.has(start)) continue;
-    const comp: string[] = [];
-    const stack = [start];
-    while (stack.length) {
-      const n = stack.pop()!;
-      if (seen.has(n)) continue;
-      seen.add(n);
-      comp.push(n);
-      for (const m of adj.get(n) ?? []) if (!seen.has(m)) stack.push(m);
+  const cards = items.filter((i) => i.kind === "card").sort((p, q) => (p.y ?? 0) - (q.y ?? 0) || (p.x ?? 0) - (q.x ?? 0) || (p.id < q.id ? -1 : 1));
+  // Distance from each card to every item it reaches (breadth-first, not passing through other cards).
+  const dist = cards.map((c) => {
+    const d = new Map([[c.id, 0]]);
+    const queue = [c.id];
+    for (let i = 0; i < queue.length; i++) {
+      for (const m of adj.get(queue[i]) ?? []) {
+        if (d.has(m) || byId.get(m)?.kind === "card") continue;
+        d.set(m, d.get(queue[i])! + 1);
+        queue.push(m);
+      }
     }
-    if (comp.length > 2) out.push(comp.sort());
-  }
+    return d;
+  });
+  const nearest = new Map<string, number>();
+  for (const d of dist) for (const [id, n] of d) if (n > 0) nearest.set(id, Math.min(n, nearest.get(id) ?? Infinity));
+  const out: Section[] = [];
+  cards.forEach((c, k) => {
+    const ids = [c.id, ...[...dist[k]].filter(([id, n]) => n > 0 && n === nearest.get(id)).map(([id]) => id)];
+    if (ids.length < 2) return;
+    const [first, ...rest] = c.text.split("\n");
+    out.push({ card: c.id, name: first.trim().slice(0, 60) || "Untitled card", description: rest.join("\n").trim(), ids });
+  });
   return out;
 }
 
