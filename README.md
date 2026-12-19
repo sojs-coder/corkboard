@@ -62,6 +62,7 @@ Every route needs a signed-in browser or `Authorization: Bearer <API_KEY>`.
 | `DELETE /api/items/:id` | Remove an item, its strings and its file. |
 | `POST /api/links`, `DELETE /api/links/:id` | Tie or cut a string. |
 | `POST /api/files` | Upload (multipart, field `file`). |
+| `POST /api/import` | Add notes, cards and strings from a board export. |
 | `GET /api/files/:id` | Download an upload. |
 
 ```bash
@@ -88,6 +89,7 @@ curl -H "Authorization: Bearer $API_KEY" https://your-board.example.com/api/boar
 - **Edit:** double-tap, or tap and then **Edit**. `**double stars**` make words bold.
 - **String:** tap one thing, then **String**, then the other thing. Tap a string to cut it.
 - **Resize:** tap a thing and drag its bottom-right corner.
+- **Import / Export:** Export downloads the board as JSON; Import adds notes, cards and strings from such a file (photos and files aren't in exports).
 - Keyboard: Enter edits, Delete removes, Esc cancels.
 
 ## Storage backends

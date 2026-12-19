@@ -56,6 +56,7 @@ export default function Board({ initial, canSignOut }: { initial: BoardData; can
   const lastTap = useRef<{ key: string; t: number } | null>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const importInput = useRef<HTMLInputElement>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // The refs always hold the latest view and items, so pointer handlers
@@ -543,6 +544,32 @@ export default function Board({ initial, canSignOut }: { initial: BoardData; can
   const bx = Math.round(view.x);
   const by = Math.round(view.y);
 
+  const importBoard = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const res = (await api("POST", "/api/import", data)) as { added: { items: number; links: number } };
+      const board = (await api("GET", "/api/board")) as BoardData;
+      updateItems(() => Object.fromEntries(board.items.map((i) => [i.id, i])));
+      setLinks(board.links);
+      say(`Added ${res.added.items} things and ${res.added.links} strings.`);
+      setTimeout(fit, 50);
+    } catch {
+      say("That file couldn't be imported.");
+    }
+  };
+
+  const exportBoard = () => {
+    const blob = new Blob([JSON.stringify({ items: Object.values(itemsRef.current), links }, null, 1)], {
+      type: "application/json",
+    });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `corkboard-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  };
+
   const signOut = async () => {
     await fetch("/api/logout", { method: "POST" }).catch(() => null);
     window.location.href = "/login";
@@ -593,6 +620,12 @@ export default function Board({ initial, canSignOut }: { initial: BoardData; can
       <div className="topbar" hidden={!!stringMode}>
         <button className="chip" onClick={fit} title="Show everything">
           Fit
+        </button>
+        <button className="chip" onClick={() => importInput.current?.click()} title="Add notes from a board file">
+          Import
+        </button>
+        <button className="chip" onClick={exportBoard} title="Download the board as a file">
+          Export
         </button>
         {canSignOut && (
           <button className="chip" onClick={signOut}>
@@ -686,6 +719,16 @@ export default function Board({ initial, canSignOut }: { initial: BoardData; can
         hidden
         onChange={(e) => {
           onFiles(e.target.files);
+          e.target.value = "";
+        }}
+      />
+      <input
+        ref={importInput}
+        type="file"
+        accept="application/json,.json"
+        hidden
+        onChange={(e) => {
+          importBoard(e.target.files?.[0]);
           e.target.value = "";
         }}
       />
