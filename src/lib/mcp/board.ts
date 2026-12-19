@@ -1,6 +1,7 @@
 import { createHash } from "crypto";
 import { type Board, type Item, type Link, NOTE_COLORS, type NoteColor, PIN_COLORS, type PinColor } from "../types";
 import { MAX_TEXT } from "../validate";
+import { linkParts, todoParts } from "../components/text";
 
 /**
  * Pure board logic for the MCP tools: search, read, the string graph and
@@ -13,6 +14,9 @@ export const GRAPH_MAX_HOPS = 6;
 export const GRAPH_MAX_ITEMS = 200;
 export const GRAPH_MAX_EDGES = 500;
 export const ITEM_MAX_STRINGS = 200;
+export const TODO_MAX_TASKS = 100;
+/** Most tasks of one to-do listed in a search hit; get_item lists them all. */
+export const SEARCH_MAX_TASKS = 20;
 const SNIPPET = 160;
 
 /** The app's own split: a card's first line is its title, the rest its body. */
@@ -23,6 +27,10 @@ export function splitText(text: string): { title: string; body: string } {
 
 /** A one-line label for listings. Cards use their title; others their first line. */
 export function label(item: Item): string {
+  if (item.kind === "link") {
+    const { url, title, host } = linkParts(item.text);
+    if (url) return title || host || url;
+  }
   const line = splitText(item.text).title.trim();
   if (line) return line.length > 120 ? `${line.slice(0, 119)}…` : line;
   if (item.fileName) return item.fileName;
@@ -35,6 +43,14 @@ function fields(item: Item): { field: string; value: string }[] {
   const out: { field: string; value: string }[] = [];
   if (item.kind === "photo" || item.kind === "file") {
     out.push({ field: "label", value: item.text });
+  } else if (item.kind === "todo") {
+    const { title, tasks } = todoParts(item.text);
+    out.push({ field: "title", value: title });
+    out.push({ field: "tasks", value: tasks.map((t) => t.text).join("\n") });
+  } else if (item.kind === "link") {
+    const { url, title } = linkParts(item.text);
+    out.push({ field: "title", value: url ? title : item.text });
+    if (url) out.push({ field: "url", value: url });
   } else {
     out.push({ field: "title", value: title });
     out.push({ field: "body", value: body });
@@ -59,8 +75,49 @@ export interface SearchHit {
   snippet: string;
   fileName?: string;
   mime?: string;
+  /** For a link: its web address. */
+  url?: string;
+  /** For a to-do: done/total counts and its first tasks with their done state. */
+  todo?: TodoSummary;
   strings: number;
   updatedAt: string;
+}
+
+export interface TodoTask {
+  /** The task's line number in the stored text; pass it to check_todo_task. */
+  line: number;
+  text: string;
+  done: boolean;
+}
+
+export interface TodoSummary {
+  title: string;
+  done: number;
+  total: number;
+  tasks: TodoTask[];
+  tasksTruncated: boolean;
+}
+
+/** A to-do's title and tasks as the app shows them, at most `max` tasks listed. */
+export function todoSummary(item: Item, max: number): TodoSummary {
+  const { title, tasks } = todoParts(item.text);
+  return {
+    title,
+    done: tasks.filter((t) => t.done).length,
+    total: tasks.length,
+    tasks: tasks.slice(0, max),
+    tasksTruncated: tasks.length > max,
+  };
+}
+
+/** Extra fields that only some kinds have: a link's address, a to-do's tasks. */
+function kindExtras(item: Item, maxTasks: number): { url?: string; todo?: TodoSummary } {
+  if (item.kind === "link") {
+    const { url } = linkParts(item.text);
+    return url ? { url } : {};
+  }
+  if (item.kind === "todo") return { todo: todoSummary(item, maxTasks) };
+  return {};
 }
 
 /**
@@ -98,6 +155,7 @@ export function search(
         matchedFields: matched.map((f) => f.field),
         snippet: snippet(first.value, term),
         ...(item.fileName ? { fileName: item.fileName, mime: item.mime } : {}),
+        ...kindExtras(item, SEARCH_MAX_TASKS),
         strings: degree.get(item.id) ?? 0,
         updatedAt: item.updatedAt,
       },
@@ -136,6 +194,7 @@ export function describe(board: Board, id: string, maxStrings: number) {
     kind: item.kind,
     text: item.text,
     ...(split ? { title: split.title, body: split.body } : {}),
+    ...kindExtras(item, Number.MAX_SAFE_INTEGER),
     ...(item.fileId
       ? { file: { name: item.fileName ?? "file", mime: item.mime ?? "application/octet-stream", contents: "not included" } }
       : {}),
@@ -263,24 +322,30 @@ function hash(id: string): number {
   return createHash("sha256").update(id).digest().readUInt32BE(0);
 }
 
+export type PinKind = "note" | "card" | "todo" | "link";
+
 export interface NewPinned {
-  kind: "note" | "card";
+  kind: PinKind;
   text: string;
   color?: NoteColor;
   nearId?: string;
 }
 
 /**
- * A new note or card with the app's default look: note 190×180 yellow,
- * card 250×130 white with a red pin. Placed beside `nearId` if given,
- * otherwise to the right of everything on the board, never on top of
+ * A new item with the app's default look: note 190×180 yellow, card 250×130
+ * white with a red pin, to-do 250×200 white, link 240×110 white. Notes,
+ * cards and to-dos grow taller with their text. Placed beside `nearId` if
+ * given, otherwise to the right of everything on the board, never on top of
  * another item.
  */
 export function placeNew(board: Board, id: string, input: NewPinned): Item {
   const card = input.kind === "card";
-  const lines = input.text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / (card ? 30 : 22))), 0);
-  const w = card ? 250 : 190;
-  const h = Math.min(600, Math.max(card ? 130 : 180, 50 + lines * 24));
+  const paper = input.kind === "note";
+  const wide = !paper;
+  const lines = input.text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / (wide ? 30 : 22))), 0);
+  const w = { note: 190, card: 250, todo: 250, link: 240 }[input.kind];
+  const minH = { note: 180, card: 130, todo: 200, link: 110 }[input.kind];
+  const h = input.kind === "link" ? minH : Math.min(600, Math.max(minH, 50 + lines * (input.kind === "todo" ? 28 : 24)));
   const gap = 40;
   let x = 0;
   let y = 0;
@@ -296,7 +361,7 @@ export function placeNew(board: Board, id: string, input: NewPinned): Item {
     board.items.some((i) => px < i.x + i.w + 10 && px + w + 10 > i.x && py < i.y + i.h + 10 && py + h + 10 > i.y);
   for (let tries = 0; tries < 200 && overlaps(x, y); tries++) y += 40;
   const r = hash(id);
-  const tilt = (((r % 61) - 30) / 10) * (card ? 0.5 : 1);
+  const tilt = (((r % 61) - 30) / 10) * (paper ? 1 : 0.5);
   const z = board.items.reduce((m, i) => Math.max(m, i.z), 0) + 1;
   return {
     id,
@@ -307,7 +372,7 @@ export function placeNew(board: Board, id: string, input: NewPinned): Item {
     h,
     rot: Math.round(tilt * 10) / 10,
     z,
-    color: input.color ?? (card ? "white" : "yellow"),
+    color: input.color ?? (paper ? "yellow" : "white"),
     pin: card ? "red" : (PIN_COLORS[r % 4] as PinColor),
     text: input.text,
     updatedAt: new Date().toISOString(),
@@ -328,6 +393,82 @@ export function composeText(title: string | undefined, body: string | undefined,
   const text = parts.join("\n");
   if (text.length > MAX_TEXT) return { error: `text is ${text.length} characters; the board keeps at most ${MAX_TEXT}` };
   return text;
+}
+
+const PREFIX_LIKE = /^\s*(\[[ xX]?\]|[-*])/;
+
+/**
+ * Builds a to-do's stored text the way the app writes it: the title on the
+ * first line, then one task per line, "[x] " in front of a done one. A task
+ * that would otherwise read as marked (it starts with "[", "-" or "*") gets
+ * "[ ] " in front so its own wording comes back exactly.
+ */
+export function composeTodo(
+  title: string | undefined,
+  tasks: { text: string; done?: boolean }[] | undefined,
+): string | { error: string } {
+  const head = title ?? "To do";
+  if (/[\r\n]/.test(head)) return { error: "title must be one line" };
+  if (!head.trim()) return { error: "a to-do needs a title (its first line); leave it out for \"To do\"" };
+  const list = tasks ?? [];
+  if (list.length > TODO_MAX_TASKS) return { error: `at most ${TODO_MAX_TASKS} tasks` };
+  const lines = [head];
+  for (const [i, t] of list.entries()) {
+    if (/[\r\n]/.test(t.text)) return { error: `task ${i + 1} must be one line` };
+    if (!t.text.trim()) return { error: `task ${i + 1} is empty` };
+    if (t.text !== t.text.trim()) return { error: `task ${i + 1} has spaces at the start or end` };
+    lines.push(t.done ? `[x] ${t.text}` : PREFIX_LIKE.test(t.text) ? `[ ] ${t.text}` : t.text);
+  }
+  // An empty last line gives the app somewhere to type the first task, as its own new to-do does.
+  const text = lines.join("\n") + (list.length ? "" : "\n");
+  if (text.length > MAX_TEXT) return { error: `text is ${text.length} characters; the board keeps at most ${MAX_TEXT}` };
+  const back = todoParts(text);
+  const same =
+    back.title === head.trim() &&
+    back.tasks.length === list.length &&
+    back.tasks.every((t, i) => t.text === list[i].text && t.done === !!list[i].done);
+  if (!same) return { error: "the tasks would not read back exactly as given" };
+  return text;
+}
+
+/** A link's stored text: the web address, then an optional title line. */
+export function composeLink(url: string | undefined, title: string | undefined): string | { error: string } {
+  if (!url) return { error: "a link needs a url" };
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return { error: "url is not a web address" };
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return { error: "url must start with https:// or http://" };
+  if (/[\s)]/.test(url)) return { error: "url can't contain spaces or \")\"" };
+  if (title !== undefined && /[\r\n]/.test(title)) return { error: "title must be one line" };
+  if (title !== undefined && /https?:\/\//.test(title)) return { error: "title can't contain a web address" };
+  const text = title ? `${url}\n${title}` : url;
+  if (text.length > MAX_TEXT) return { error: `text is ${text.length} characters; the board keeps at most ${MAX_TEXT}` };
+  const back = linkParts(text);
+  if (back.url !== url || back.title !== (title ?? "").replace(/\s+/g, " ").trim()) {
+    return { error: "the link would not read back exactly as given" };
+  }
+  return text;
+}
+
+/**
+ * Finds one task of a to-do by its line number or by its text (exact, then
+ * ignoring case). Returns an error message when none or several match.
+ */
+export function findTask(item: Item, by: { line?: number; text?: string }): TodoTask | { error: string } {
+  const { tasks } = todoParts(item.text);
+  if (by.line !== undefined) {
+    const t = tasks.find((x) => x.line === by.line);
+    return t ?? { error: `no task on line ${by.line}; get_item lists each task's line` };
+  }
+  const want = (by.text ?? "").trim();
+  let found = tasks.filter((x) => x.text === want);
+  if (!found.length) found = tasks.filter((x) => x.text.toLowerCase() === want.toLowerCase());
+  if (found.length === 1) return found[0];
+  if (!found.length) return { error: `no task reads "${want}"; get_item lists the tasks` };
+  return { error: `${found.length} tasks read "${want}"; pass line instead (get_item lists each task's line)` };
 }
 
 export const NOTE_COLOR_LIST = NOTE_COLORS;

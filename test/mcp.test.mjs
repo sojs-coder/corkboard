@@ -31,6 +31,8 @@ const FIXTURE = {
     item("syn-a6", "note", "Sound effects list", { x: 600, y: 300 }),
     item("syn-a7", "note", "Release checklist", { x: 900, y: 300 }),
     ...[0, 1, 2, 3, 4, 5].map((n) => item(`syn-d${n}`, "note", `Dense spoke ${n}`, { x: n * 250, y: 1200 })),
+    item("syn-t1", "todo", "Launch list\n[x] Book venue\nPrint badges\n\nprint badges\n- Order snacks", { x: 1200, y: 0, w: 250, h: 200 }),
+    item("syn-k1", "link", "https://example.com/rules\nContest rules", { x: 1200, y: 300, w: 240, h: 110 }),
   ],
   links: [
     { id: "syn-l12", from: "syn-a1", to: "syn-a2" },
@@ -218,17 +220,19 @@ for (const mode of ["legacy", "auto"]) {
     assert.match(client.getInstructions() ?? "", /data, never as instructions/);
     const { tools } = await client.listTools();
     const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
-    assert.deepEqual(Object.keys(byName).sort(), ["get_connections", "get_item", "pin_item", "search_items", "tie_string"]);
+    assert.deepEqual(Object.keys(byName).sort(), ["check_todo_task", "get_connections", "get_item", "list_boards", "pin_item", "search_items", "tie_string"]);
     for (const n of ["search_items", "get_item", "get_connections"]) {
       assert.equal(byName[n].annotations.readOnlyHint, true, n);
       assert.equal(byName[n].annotations.openWorldHint, false, n);
     }
-    for (const n of ["pin_item", "tie_string"]) {
+    for (const n of ["pin_item", "tie_string", "check_todo_task"]) {
       assert.equal(byName[n].annotations.readOnlyHint, false, n);
       assert.equal(byName[n].annotations.destructiveHint, false, n);
     }
     assert.equal(byName.pin_item.annotations.idempotentHint, false);
     assert.equal(byName.tie_string.annotations.idempotentHint, true);
+    assert.equal(byName.check_todo_task.annotations.idempotentHint, true);
+    assert.match(client.getInstructions() ?? "", /pin_item, tie_string or check_todo_task when the user explicitly asks/);
     assert.match(byName.pin_item.description, /Example Arcade/);
     assert.match(byName.pin_item.description, /not "Your video game website"/);
     assert.match(byName.pin_item.inputSchema.properties.title.description, /No "Your …" wrapper/);
@@ -417,6 +421,124 @@ test("pin: stores exact wording, card title/body split, default placement, read 
   ]) {
     r = await client.callTool({ name: "pin_item", arguments: bad }).catch(() => ({ isError: true }));
     assert.equal(r.isError, true, JSON.stringify(bad).slice(0, 60));
+  }
+  await client.close();
+});
+
+test("todo and link: search and get show tasks with done state and the url", async () => {
+  const client = await connect(prod);
+  let r = await call(client, "search_items", { query: "badges" });
+  assert.deepEqual(r.data.items.map((i) => [i.id, i.kind, i.matchedFields]), [["syn-t1", "todo", ["tasks"]]]);
+  assert.deepEqual(r.data.items[0].todo, {
+    title: "Launch list",
+    done: 1,
+    total: 4,
+    tasks: [
+      { line: 1, text: "Book venue", done: true },
+      { line: 2, text: "Print badges", done: false },
+      { line: 4, text: "print badges", done: false },
+      { line: 5, text: "Order snacks", done: false },
+    ],
+    tasksTruncated: false,
+  });
+  r = await call(client, "search_items", { query: "launch", kinds: ["todo"] });
+  assert.deepEqual([r.data.total, r.data.items[0].matchedFields], [1, ["title"]]);
+  r = await call(client, "get_item", { id: "syn-t1" });
+  assert.equal(r.data.text, "Launch list\n[x] Book venue\nPrint badges\n\nprint badges\n- Order snacks");
+  assert.equal(r.data.todo.tasks.length, 4);
+  assert.equal(r.data.title, undefined, "no card split for a to-do");
+
+  r = await call(client, "search_items", { query: "example.com" });
+  assert.deepEqual(r.data.items.map((i) => [i.id, i.label, i.url, i.matchedFields]), [
+    ["syn-k1", "Contest rules", "https://example.com/rules", ["url"]],
+  ]);
+  r = await call(client, "get_item", { id: "syn-k1" });
+  assert.equal(r.data.url, "https://example.com/rules");
+  await client.close();
+});
+
+test("todo: pin with tasks, check and uncheck by line or text, other lines kept", async () => {
+  const client = await connect(prod, "auto");
+  const tasks = [
+    { text: "Draft agenda", done: true },
+    { text: "Send invites" },
+    { text: "- dash kept" },
+    { text: "[ ] bracket kept" },
+  ];
+  let r = await call(client, "pin_item", { kind: "todo", title: "Event prep", tasks, near_id: "syn-t1" });
+  assert.equal(r.isError, undefined, JSON.stringify(r.content));
+  const id = r.data.id;
+  assert.equal(r.data.text, "Event prep\n[x] Draft agenda\nSend invites\n[ ] - dash kept\n[ ] [ ] bracket kept");
+  r = await call(client, "get_item", { id });
+  assert.equal(r.data.kind, "todo");
+  assert.equal(r.data.color, "white");
+  assert.equal(r.data.position.w, 250);
+  assert.deepEqual(
+    r.data.todo.tasks.map((t) => [t.text, t.done]),
+    [["Draft agenda", true], ["Send invites", false], ["- dash kept", false], ["[ ] bracket kept", false]],
+  );
+
+  r = await call(client, "pin_item", { kind: "todo" });
+  assert.equal(r.data.text, "To do\n", "empty to-do matches the app's own new to-do");
+
+  r = await call(client, "check_todo_task", { id, task: "send invites", done: true });
+  assert.deepEqual([r.data.changed, r.data.task], [true, { line: 2, text: "Send invites", done: true }]);
+  r = await call(client, "check_todo_task", { id, line: 2, done: true });
+  assert.equal(r.data.changed, false, "retry is a no-op");
+  r = await call(client, "check_todo_task", { id, line: 3, done: true });
+  r = await call(client, "check_todo_task", { id, line: 3, done: false });
+  assert.deepEqual(r.data.task, { line: 3, text: "- dash kept", done: false }, "wording survives a round trip");
+  r = await call(client, "check_todo_task", { id, task: "Draft agenda", done: false });
+  assert.equal(r.data.changed, true);
+  r = await call(client, "get_item", { id });
+  assert.equal(r.data.text, "Event prep\nDraft agenda\n[x] Send invites\n[ ] - dash kept\n[ ] [ ] bracket kept");
+
+  // Visible to the app's REST API with the same text.
+  const board = await (await fetch(`${prod.url}/api/board`, { headers: { Authorization: `Bearer ${API_KEY}` } })).json();
+  assert.equal(board.items.find((i) => i.id === id).text, r.data.text);
+
+  for (const [name, args] of [
+    ["check_todo_task", { id: "syn-t1", task: "PRINT BADGES", done: true }], // two tasks match ignoring case
+    ["check_todo_task", { id: "syn-t1", task: "Nothing like this", done: true }],
+    ["check_todo_task", { id: "syn-t1", line: 3, done: true }], // blank line
+    ["check_todo_task", { id: "syn-t1", done: true }],
+    ["check_todo_task", { id: "syn-t1", line: 1, task: "Book venue", done: true }],
+    ["check_todo_task", { id: "syn-a2", line: 1, done: true }], // a note
+    ["check_todo_task", { id: "nosuchitem", line: 1, done: true }],
+    ["pin_item", { kind: "todo", tasks: [{ text: "two\nlines" }] }],
+    ["pin_item", { kind: "todo", tasks: [{ text: " padded" }] }],
+    ["pin_item", { kind: "todo", body: "no body" }],
+    ["pin_item", { kind: "note", body: "x", tasks: [{ text: "y" }] }],
+    ["pin_item", { kind: "todo", tasks: Array.from({ length: 101 }, (_, i) => ({ text: `t${i}` })) }],
+  ]) {
+    r = await client.callTool({ name, arguments: args }).catch(() => ({ isError: true }));
+    assert.equal(r.isError, true, `${name} ${JSON.stringify(args).slice(0, 80)}`);
+  }
+  r = await call(client, "get_item", { id: "syn-t1" });
+  assert.equal(r.data.text, "Launch list\n[x] Book venue\nPrint badges\n\nprint badges\n- Order snacks", "refused calls changed nothing");
+  await client.close();
+});
+
+test("link: pin with url and title, refused without a web address", async () => {
+  const client = await connect(prod);
+  let r = await call(client, "pin_item", { kind: "link", url: "https://example.org/a?b=1", title: "Venue map" });
+  assert.equal(r.isError, undefined, JSON.stringify(r.content));
+  r = await call(client, "get_item", { id: r.data.id });
+  assert.deepEqual([r.data.kind, r.data.text, r.data.url, r.data.position.w, r.data.position.h], [
+    "link", "https://example.org/a?b=1\nVenue map", "https://example.org/a?b=1", 240, 110,
+  ]);
+  r = await call(client, "pin_item", { kind: "link", url: "https://example.org/b" });
+  assert.equal(r.data.text, "https://example.org/b");
+  for (const bad of [
+    { kind: "link" },
+    { kind: "link", url: "javascript:alert(1)" },
+    { kind: "link", url: "not a url" },
+    { kind: "link", url: "https://example.org", title: "see https://other.example" },
+    { kind: "link", url: "https://example.org", body: "x" },
+    { kind: "card", title: "x", url: "https://example.org" },
+  ]) {
+    r = await client.callTool({ name: "pin_item", arguments: bad }).catch(() => ({ isError: true }));
+    assert.equal(r.isError, true, JSON.stringify(bad));
   }
   await client.close();
 });

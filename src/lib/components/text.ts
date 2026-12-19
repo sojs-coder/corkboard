@@ -35,7 +35,13 @@ export function toggleTodo(text: string, line: number): string {
   const lines = text.split("\n");
   const raw = lines[line];
   if (line < 1 || raw === undefined || !raw.trim()) return text;
-  lines[line] = DONE.test(raw) ? raw.replace(DONE, "") : `[x] ${raw.replace(OPEN, "")}`;
+  if (DONE.test(raw)) {
+    // Unticked text that starts like a mark ("- ", "[ ]") keeps an explicit "[ ] " so its wording survives.
+    const rest = raw.replace(DONE, "");
+    lines[line] = OPEN.test(rest) || DONE.test(rest) ? `[ ] ${rest}` : rest;
+  } else {
+    lines[line] = `[x] ${raw.replace(OPEN, "")}`;
+  }
   return lines.join("\n");
 }
 
