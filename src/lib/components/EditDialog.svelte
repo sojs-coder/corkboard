@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
+  import { todoParts } from "./text";
   import { NOTE_COLORS, type Item, type NoteColor } from "#lib/types";
 
   const LABEL: Record<Item["kind"], string> = {
@@ -7,7 +8,7 @@
     card: "Card (first line is the title)",
     photo: "Caption",
     file: "Label",
-    todo: "To-do list (first line is the title, then one task per line; [x] marks one done)",
+    todo: "To-do list",
     link: "Link (the web address, and a title if you like)",
     contact: "Contact",
   };
@@ -29,14 +30,49 @@
   let color = $state<NoteColor>(item.color);
   let ref: HTMLTextAreaElement | undefined = $state();
 
+  // To-do cards get a title and one row per task instead of raw text.
+  // svelte-ignore state_referenced_locally
+  const isTodo = item.kind === "todo";
+  // svelte-ignore state_referenced_locally
+  const parsed = todoParts(item.text);
+  let title = $state(parsed.title === "To do" && !parsed.tasks.length ? "" : parsed.title);
+  let tasks = $state(parsed.tasks.length ? parsed.tasks.map((t) => ({ text: t.text, done: t.done })) : [{ text: "", done: false }]);
+  let taskList: HTMLUListElement | undefined = $state();
+
+  const focusTask = async (i: number) => {
+    await tick();
+    taskList?.querySelectorAll<HTMLInputElement>("input[type=text]")[i]?.focus();
+  };
+  const addTask = (at = tasks.length) => {
+    tasks.splice(at, 0, { text: "", done: false });
+    focusTask(at);
+  };
+  const removeTask = (i: number) => {
+    tasks.splice(i, 1);
+    if (!tasks.length) tasks.push({ text: "", done: false });
+    focusTask(Math.max(0, i - 1));
+  };
+  const todoText = () =>
+    [title.trim() || "To do", ...tasks.filter((t) => t.text.trim()).map((t) => `${t.done ? "[x]" : "-"} ${t.text.trim()}`)].join("\n");
+  function onTaskKey(e: KeyboardEvent, i: number) {
+    if (e.key === "Enter" && !(e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      addTask(i + 1);
+    } else if (e.key === "Backspace" && !tasks[i].text && tasks.length > 1) {
+      e.preventDefault();
+      removeTask(i);
+    }
+  }
+
   onMount(() => {
+    if (isTodo) return void (title ? focusTask(tasks.length - 1) : document.getElementById("edit-title")?.focus());
     const el = ref;
     if (!el) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   });
 
-  const save = () => onSave(item.kind === "note" ? { text, color } : { text });
+  const save = () => onSave(item.kind === "note" ? { text, color } : { text: isTodo ? todoText() : text });
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();
@@ -46,6 +82,29 @@
 
 <div class="dialog-backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && onCancel()}>
   <div class="dialog {item.kind === 'note' ? `paper-${color}` : 'paper-white'}" role="dialog" aria-label={LABEL[item.kind]}>
+    {#if isTodo}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <div class="todo-edit" role="group" aria-label="To-do list" {onkeydown}>
+        <input id="edit-title" class="todo-edit-title" bind:value={title} placeholder="Title" maxlength={200} />
+        <ul class="todo-edit-list" bind:this={taskList}>
+          {#each tasks as task, i (task)}
+            <li>
+              <input type="checkbox" bind:checked={task.done} aria-label="Done" />
+              <input
+                type="text"
+                class:done={task.done}
+                bind:value={task.text}
+                placeholder="Task"
+                maxlength={500}
+                onkeydown={(e) => onTaskKey(e, i)}
+              />
+              <button type="button" class="todo-edit-remove" aria-label="Remove task" onclick={() => removeTask(i)}>×</button>
+            </li>
+          {/each}
+        </ul>
+        <button type="button" class="todo-edit-add" onclick={() => addTask()}>+ Add task</button>
+      </div>
+    {:else}
     <label class="dialog-label" for="edit-text">
       {LABEL[item.kind]}
     </label>
@@ -58,6 +117,7 @@
       maxlength={5000}
       placeholder={item.kind === "card" ? "Title\nAnything else" : "Write something"}
     ></textarea>
+    {/if}
     {#if item.kind === "note"}
       <div class="swatches" role="radiogroup" aria-label="Paper color">
         {#each NOTE_COLORS as c (c)}
@@ -72,7 +132,7 @@
         {/each}
       </div>
     {/if}
-    <p class="dialog-tip">Wrap words in **double stars** to make them bold.</p>
+    {#if !isTodo}<p class="dialog-tip">Wrap words in **double stars** to make them bold.</p>{/if}
     <div class="dialog-buttons">
       <button type="button" onclick={onCancel}>Cancel</button>
       <button type="button" class="primary" onclick={save}>Save</button>

@@ -2,6 +2,9 @@
   import "@fontsource/caveat/400.css";
   import "@fontsource/caveat/700.css";
   import "@fontsource/special-elite/400.css";
+  import "@fontsource/manrope/400.css";
+  import "@fontsource/manrope/600.css";
+  import "@fontsource/dm-mono/400.css";
   import "../app.css";
   import { applyFont, savedFont } from "#lib/fonts";
 

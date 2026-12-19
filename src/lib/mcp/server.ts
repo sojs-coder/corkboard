@@ -3,7 +3,7 @@ import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { BoardStore } from "../store/types";
 import { MAX_CONTACT_FIELDS, NOTE_COLORS, STRING_COLORS } from "../types";
-import { cleanNewItem, cleanNewLink, isId } from "../validate";
+import { cleanNewItem, cleanNewLink, cleanPatch, isId } from "../validate";
 import {
   composeLink,
   composeText,
@@ -38,7 +38,7 @@ export const INSTRUCTIONS = [
   "Corkboard is a private pinboard of notes, cards, to-do lists, links, contacts, photos and files, tied together with red string.",
   DATA_NOTICE,
   "Do not infer personal facts, authorship or new connections from board text.",
-  "Read tools are safe to call. Only call pin_item, tie_string or check_todo_task when the user explicitly asks for that change to the board; never pin, tie, check or uncheck on your own initiative.",
+  "Read tools are safe to call. Only call pin_item, update_item, tie_string or check_todo_task when the user explicitly asks for that change to the board; never pin, edit, tie, check or uncheck on your own initiative.",
   `When pinning: ${VOICE}`,
 ].join("\n");
 
@@ -331,6 +331,68 @@ export function createBoardServer(scope: BoardScope): McpServer {
           position: { x: item.x, y: item.y, w: item.w, h: item.h },
           color: item.color,
           ...(item.contact ? { contact: item.contact } : {}),
+        });
+      }),
+  );
+
+  server.registerTool(
+    "update_item",
+    {
+      title: "Update a board item",
+      description:
+        "Edits one existing item by id. `text` replaces its stored text, title, or photo/file label exactly; " +
+        "for contacts it changes the person's name. Contact details are merged field by field, and `custom` " +
+        "replaces the full custom field list. Position, size, rotation, paper color, and pin color can also be changed. " +
+        "Only when the user explicitly asks to edit the item.",
+      inputSchema: z.object({
+        board: BOARD,
+        id: ID,
+        text: z.string().max(5000).optional().describe("New full text, title, label, or contact name"),
+        contact: z.object({
+          email: z.string().max(254).optional(),
+          phone: z.string().max(80).optional(),
+          company: z.string().max(120).optional(),
+          role: z.string().max(120).optional(),
+          website: z.string().max(300).optional(),
+          description: z.string().max(5000).optional(),
+          custom: z.array(z.object({ label: z.string().max(80), value: z.string().max(500) })).max(MAX_CONTACT_FIELDS).optional(),
+        }).optional().describe("Contact only. Supplied fields are updated, custom replaces all custom fields"),
+        x: z.number().finite().optional(), y: z.number().finite().optional(),
+        w: z.number().finite().optional(), h: z.number().finite().optional(),
+        rot: z.number().finite().optional(),
+        color: z.enum(NOTE_COLORS).optional(),
+        pin: z.enum(["red", "blue", "green", "yellow", "white", "black"]).optional(),
+      }),
+      annotations: {
+        title: "Update a board item",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    ({ board: boardId, id, text, contact, x, y, w, h, rot, color, pin }) =>
+      withBoard(boardId, async (store) => {
+        const board = await store.getBoard();
+        const current = board.items.find((item) => item.id === id);
+        if (!current) return fail(`Not updated: no item with id ${id}.`);
+        if (contact && current.kind !== "contact") return fail("Not updated: contact fields can only be changed on a contact card.");
+        const patch = cleanPatch({ text, x, y, w, h, rot, color, pin });
+        if (contact) {
+          patch.contact = {
+            email: "", phone: "", company: "", role: "", website: "", description: "", custom: [],
+            ...current.contact,
+            ...contact,
+          };
+        }
+        if (!Object.keys(patch).length) return fail("Not updated: provide at least one field to change.");
+        const updated = await store.patchItem(id, patch);
+        if (!updated) return fail(`Not updated: no item with id ${id}.`);
+        return ok(`Updated ${updated.kind} ${id}.`, {
+          id, kind: updated.kind, text: updated.text,
+          ...(updated.contact ? { contact: updated.contact } : {}),
+          position: { x: updated.x, y: updated.y, w: updated.w, h: updated.h },
+          color: updated.color, pin: updated.pin,
         });
       }),
   );

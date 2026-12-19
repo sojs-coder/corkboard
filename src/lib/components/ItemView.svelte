@@ -38,6 +38,17 @@
   );
 
   const card = $derived(item.kind === "card" ? splitTitle(item.text) : null);
+  const contactSummary = $derived.by(() => {
+    const contact = item.contact;
+    if (!contact) return null;
+    for (const [key, label] of [["email", "Email"], ["phone", "Phone"], ["company", "Company"], ["role", "Role"], ["website", "Website"]] as const) {
+      const value = contact[key].trim();
+      if (value) return { label, value, email: key === "email" };
+    }
+    if (contact.description.trim()) return { label: "Description", value: contact.description.trim(), email: false };
+    const custom = contact.custom.find((field) => field.value.trim());
+    return custom ? { label: custom.label, value: custom.value.trim(), email: false } : null;
+  });
 </script>
 
 <div
@@ -61,11 +72,11 @@
     <button class="contact-name" type="button" title="Double-click to open contact" onclick={(e) => e.detail === 0 && onOpenContact()}>
       {item.text || "Unnamed contact"}
     </button>
-    {#if item.contact?.email}
-      {@const email = item.contact.email}
+    {#if contactSummary}
+      {@const summary = contactSummary}
       <div class="contact-email">
-        <span title={email}>{email}</span>
-        <button data-contact-copy type="button" aria-label="Copy email" onclick={() => onCopyEmail(email)}>Copy</button>
+        <span title={summary.value}>{summary.email ? summary.value : `${summary.label}: ${summary.value}`}</span>
+        <button data-contact-copy type="button" aria-label="Copy {summary.label}" onclick={() => onCopyEmail(summary.value)}>Copy</button>
       </div>
     {/if}
   {:else if item.kind === "photo"}

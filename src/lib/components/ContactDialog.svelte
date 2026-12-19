@@ -25,7 +25,7 @@
   };
 </script>
 
-<dialog class="paper-white" bind:this={dialog} aria-labelledby="contact-title" oncancel={(e) => {
+<dialog bind:this={dialog} aria-labelledby="contact-title" oncancel={(e) => {
   e.preventDefault();
   cancel();
 }}>
@@ -36,7 +36,7 @@
     onSave(name.trim(), $state.snapshot(contact));
   }}>
     <h2 id="contact-title">Contact details</h2>
-    <label>Name <input bind:value={name} maxlength={160} required /></label>
+    <label>Name <input class="contact-name-input" bind:value={name} maxlength={160} required /></label>
     <div class="contact-fields">
       {#each CONTACT_FIELDS as [key, label, max] (key)}
         <label>
@@ -52,10 +52,10 @@
         <div class="custom-field">
           <label>Field name <input bind:value={field.label} maxlength={80} required /></label>
           <label>Value <input bind:value={field.value} maxlength={500} /></label>
-          <button type="button" aria-label="Remove custom field {index + 1}" onclick={() => contact.custom.splice(index, 1)}>Remove</button>
+          <button type="button" class="remove" aria-label="Remove custom field {index + 1}" onclick={() => contact.custom.splice(index, 1)}>×</button>
         </div>
       {/each}
-      <button type="button" disabled={contact.custom.length >= MAX_CONTACT_FIELDS} onclick={() => contact.custom.push({ label: "", value: "" })}>Add custom field</button>
+      <button type="button" disabled={contact.custom.length >= MAX_CONTACT_FIELDS} onclick={() => contact.custom.push({ label: "", value: "" })}>+ Add field</button>
     </fieldset>
     <div class="dialog-buttons">
       <button type="button" onclick={cancel}>Cancel</button>
@@ -68,19 +68,47 @@
   dialog {
     width: min(540px, calc(100% - 24px));
     max-height: calc(100dvh - 24px);
-    padding: 20px;
+    padding: 28px;
     border: 0;
-    border-radius: 8px;
-    color: #2a2320;
+    background: var(--panel);
+    box-shadow: 0 20px 80px #0003;
+    color: var(--ink);
+    font: 15px var(--ui);
   }
-  dialog::backdrop { background: rgb(20 12 5 / 65%); }
-  h2 { margin: 0 0 12px; font: 22px var(--type); }
-  label { display: grid; gap: 4px; min-width: 0; margin-bottom: 10px; font-size: 14px; }
-  input, textarea { width: 100%; padding: 7px 8px; border: 1px solid #b8a89a; border-radius: 5px; font: inherit; }
+  dialog::backdrop { background: #1c1c1a55; }
+  h2 { margin: 0 0 18px; font: 10px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; color: #888; }
+  label {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    margin-bottom: 14px;
+    font: 10px var(--mono);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #888;
+  }
+  input, textarea {
+    width: 100%;
+    padding: 8px 0;
+    border: 0;
+    border-bottom: 1px solid var(--rule);
+    border-radius: 0;
+    background: transparent;
+    font: 15px/1.45 var(--ui);
+    color: var(--ink);
+    text-transform: none;
+    letter-spacing: normal;
+    outline: none;
+  }
+  input:focus, textarea:focus { border-bottom-color: var(--ink); }
+  .contact-name-input { font-size: 20px; font-weight: 600; }
   textarea { resize: vertical; }
-  .contact-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 0 12px; }
-  fieldset { min-width: 0; border: 1px solid #b8a89a; border-radius: 5px; }
-  .custom-field { display: grid; grid-template-columns: 1fr 1.5fr auto; align-items: end; gap: 8px; margin-bottom: 8px; }
-  .custom-field label { margin: 0; }
-  fieldset button { padding: 6px 8px; border: 1px solid #b8a89a; border-radius: 5px; background: #f7eee1; color: inherit; }
+  .contact-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 0 24px; }
+  fieldset { min-width: 0; margin: 6px 0 0; padding: 0; border: 0; }
+  legend { padding: 0; margin-bottom: 8px; font: 10px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; color: #888; }
+  .custom-field { display: grid; grid-template-columns: 1fr 1.5fr auto; align-items: end; gap: 16px; }
+  .custom-field label { margin: 0 0 8px; }
+  fieldset button { padding: 8px 0; border: 0; background: none; font: 15px var(--ui); color: #aaa; cursor: pointer; }
+  fieldset button.remove { font-size: 20px; padding: 6px 4px 10px; }
+  fieldset button:disabled { opacity: 0.4; }
 </style>
