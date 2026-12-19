@@ -636,3 +636,10 @@ button,
     padding: 7px 4px 6px;
   }
 }
+
+.link {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  color: #1d3f7a;
+}

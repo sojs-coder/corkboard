@@ -13,6 +13,7 @@ import ItemView from "./ItemView";
 import Strings, { pinPoint } from "./Strings";
 import EditDialog from "./EditDialog";
 import { api, newId } from "./api";
+import { firstUrl } from "./text";
 
 interface View {
   x: number;
@@ -667,6 +668,11 @@ export default function Board({ initial, canSignOut }: { initial: BoardData; can
                 Pin
               </button>
               <button onClick={() => setStringMode({ from: sel.id })}>String</button>
+              {!sel.fileId && firstUrl(sel.text) && (
+                <a className="button" href={firstUrl(sel.text)!} target="_blank" rel="noreferrer noopener">
+                  Open link
+                </a>
+              )}
               {sel.fileId && (
                 <a className="button" href={`/api/files/${sel.fileId}`} target="_blank" rel="noreferrer">
                   Open
