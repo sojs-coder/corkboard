@@ -51,7 +51,7 @@ environment:
 | Variable | |
 | --- | --- |
 | `DATABASE_URL` | The app's database (already set). |
-| `AUTH_PASSWORD` | Already set. Becomes the owner's password, hashed. |
+| `AUTH_PASSWORD` | Already set. Becomes the owner's password, hashed. At most 200 characters, the most sign-in accepts: a longer one is refused by both the dry run and `--apply` before anything changes (the message never includes it). Shorten it, and check you can sign in with it, before the cutover. |
 | `OWNER_EMAIL` | Add it as a variable on the app service. Server-side only; never commit it. |
 | `PGSSL` | As for the app. |
 
@@ -96,6 +96,45 @@ copies the service's variables, `AUTH_PASSWORD` included, to your machine.
    `API_KEY` and `MCP_API_KEY` no longer work: make new MCP credentials on
    the Account page and update clients. Then `MCP_API_KEY` and `API_KEY` can
    be removed from the service.
+8. **Shared browsers:** follow "Browser caches" below on every browser that
+   opened the board before the cutover and that anyone else uses.
+
+## Browser caches
+
+Before the cutover, downloads (`/api/files/:id`, photos included) were sent
+with `Cache-Control: private, max-age=31536000, immutable`. A browser that
+viewed the board may keep those responses for up to a year and answer that
+exact URL **from its cache, without asking the server**. The server can't
+reach into a browser, so after the cutover:
+
+- Account downloads use a new path, `/api/v2/files/:id`, always sent with
+  `no-store` (errors included). The app never links to the old path, and
+  the server answers it with 404 in accounts mode, but an old cached copy can
+  still answer it in a browser that kept one.
+- Sign-in, sign-up and sign-out responses carry `Clear-Site-Data: "cache"`,
+  which tells the browser to drop this site's cache. Chromium does this
+  (checked in `test/accounts-browser.mjs`: a pre-cutover download answered
+  from cache before sign-in, refused after it). Other browsers may ignore
+  it, and it works only over HTTPS (or on localhost).
+
+**Cleanup for a shared browser** (one that viewed the old board and that
+someone else uses or will use):
+
+1. Open the board and sign in once as the owner (this sends the cache-clear
+   header), then sign out with **Sign out** (sends it again and ends the
+   session on the server).
+2. Then clear the site's data in the browser itself, which works whatever
+   the browser supports: in Chrome or Edge, the site information icon by the
+   address → Site settings → Delete data; in Firefox, the padlock →
+   Clear cookies and site data; in Safari, Settings → Privacy → Manage
+   Website Data → remove the site. Clearing "cached images and files" for
+   all time also works.
+3. If a session might still be open somewhere else, use **Sign out
+   everywhere** on the Account page. Old `cb_session` cookies are never
+   accepted in accounts mode, so they need no cleanup beyond step 2.
+
+Until step 2 is done in a browser that skipped step 1, anyone using it who
+knows an old file URL could still open the cached copy of that file.
 
 ## Concurrency and mixed versions
 

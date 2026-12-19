@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { ACCOUNT_COOKIE, accountCookieOptions, strictSameOrigin, unavailable } from "@/lib/access";
+import { ACCOUNT_COOKIE, accountCookieOptions, CLEAR_CACHE, strictSameOrigin, unavailable } from "@/lib/access";
 import { accountsConfig } from "@/lib/accounts/config";
 import { normalizeEmail } from "@/lib/accounts/core.mjs";
 import { accountsReady } from "@/lib/accounts/db";
@@ -48,5 +48,5 @@ async function accountLogin(req: Request) {
   jar.set(ACCOUNT_COOKIE, await createSession(account.id), accountCookieOptions);
   // A password-era cookie is never honored here; drop it.
   jar.delete(sessionCookie.name);
-  return Response.json({ ok: true });
+  return Response.json({ ok: true }, { headers: CLEAR_CACHE });
 }

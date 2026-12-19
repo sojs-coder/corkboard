@@ -12,7 +12,7 @@
 // It never prints, logs or stores the owner's email or password. See
 // docs/accounts-cutover.md for the full procedure.
 import pg from "pg";
-import { ACCOUNTS_SCHEMA, LEGACY_SCHEMA, hashPassword, newId, normalizeEmail } from "../src/lib/accounts/core.mjs";
+import { ACCOUNTS_SCHEMA, LEGACY_SCHEMA, MAX_LOGIN_PASSWORD, hashPassword, newId, normalizeEmail } from "../src/lib/accounts/core.mjs";
 
 // Any fixed number: serializes cutover runs against one database.
 const LOCK_KEY = 727_211_403;
@@ -115,6 +115,10 @@ function ownerEmail() {
 function ownerPassword() {
   const p = process.env.AUTH_PASSWORD;
   if (!p) throw new Refused("AUTH_PASSWORD is not set where this command runs. It becomes the owner's password, hashed here.");
+  // Sign-in refuses longer input, so an owner made from it could never sign in.
+  if (p.length > MAX_LOGIN_PASSWORD) {
+    throw new Refused(`AUTH_PASSWORD is longer than ${MAX_LOGIN_PASSWORD} characters, the most sign-in accepts. Nothing changed. Set a shorter AUTH_PASSWORD (and sign in with it) before the cutover.`);
+  }
   return p;
 }
 

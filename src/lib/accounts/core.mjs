@@ -13,6 +13,12 @@ const P = 1;
 const KEYLEN = 32;
 const MAXMEM = 64 * 1024 * 1024;
 export const MAX_PASSWORD = 1024;
+/**
+ * Longest password sign-in accepts (JavaScript string length). Sign-up and
+ * the owner bootstrap in scripts/accounts.mjs check this same bound, so no
+ * account can be created with a password that can't be used to sign in.
+ */
+export const MAX_LOGIN_PASSWORD = 200;
 
 function scryptAsync(password, salt, keylen, opts) {
   return new Promise((resolve, reject) =>

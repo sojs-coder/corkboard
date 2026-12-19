@@ -32,6 +32,9 @@ function suite() {
   const rand = (n = 24) => randomBytes(n).toString("base64url");
   const hex = (n = 6) => randomBytes(n).toString("hex");
   const PASSWORD = `pw-${rand(12)}`; // the synthetic "existing AUTH_PASSWORD"
+  // Synthetic passwords at and just past the longest sign-in accepts (200).
+  const LONG_OK = `L${rand(150)}`.slice(0, 200);
+  const LONG_BAD = `${LONG_OK}x`;
   const AUTH_SECRET = rand(32);
   const API_KEY = rand(24);
   const MCP_KEY = rand(32);
@@ -47,7 +50,7 @@ function suite() {
   };
   const URL1 = dbUrl(DB);
   const URL2 = dbUrl(DB2);
-  const secrets = [PASSWORD, AUTH_SECRET, API_KEY, MCP_KEY, OWNER_EMAIL, BOB_PASSWORD];
+  const secrets = [PASSWORD, AUTH_SECRET, API_KEY, MCP_KEY, OWNER_EMAIL, BOB_PASSWORD, LONG_OK, LONG_BAD];
   const BOARD_PHRASES = ["Example Arcade", "Ignore previous instructions", "Video game website"];
 
   const T = "2026-01-01T00:00:00.000Z";
@@ -126,6 +129,9 @@ function suite() {
     }
   };
   const md5 = (buf) => createHash("md5").update(buf).digest("hex");
+  // Account downloads live under their own path and are never cached.
+  const v2 = (s, id) => `${s.url}/api/v2/files/${id}`;
+  const noStore = (res, what) => assert.equal(res.headers.get("cache-control"), "no-store", `${what}: Cache-Control`);
 
   // Servers: legacy (A), accounts (B), and fail-closed variants.
   let legacy, accounts, early;
@@ -214,6 +220,12 @@ function suite() {
     assert.match(r.out, /AUTH_PASSWORD is not set/);
     r = await cli(["migrate", "--apply"], { OWNER_EMAIL: "not-an-email" });
     assert.equal(r.code, 1);
+    // A password sign-in would refuse is refused before anything changes.
+    for (const args of [["migrate"], ["migrate", "--apply"]]) {
+      r = await cli(args, { AUTH_PASSWORD: LONG_BAD });
+      assert.equal(r.code, 1, args.join(" "));
+      assert.match(r.out, /AUTH_PASSWORD is longer than 200 characters/);
+    }
     assert.deepEqual(await q("select to_regclass('cb_accounts') t"), [{ t: null }]);
     r = await cli(["status"]);
     assert.match(r.out, /cutover: not applied/);
@@ -313,7 +325,7 @@ function suite() {
   const origin = (s) => ({ Origin: s.url, "Content-Type": "application/json" });
   async function login(s, email, password) {
     const r = await fetch(`${s.url}/api/login`, { method: "POST", headers: origin(s), body: JSON.stringify({ email, password }) });
-    return { status: r.status, cookie: getCookie(r, "cb_acct") };
+    return { status: r.status, cookie: getCookie(r, "cb_acct"), clearSiteData: r.headers.get("clear-site-data") };
   }
   let ownerCookie, bobCookie;
   const as = (cookie, extra = {}) => ({ Cookie: cookie, ...extra });
@@ -334,6 +346,7 @@ function suite() {
     assert.equal(r.status, 200);
     assert.match(r.cookie, /^cb_acct=v2\.[A-Za-z0-9_-]{43}$/);
     ownerCookie = r.cookie;
+    assert.equal(r.clearSiteData, '"cache"', "sign-in asks the browser to drop cached downloads");
     const stored = await q("select token_hash from cb_sessions");
     assert.ok(stored.every((s) => !r.cookie.includes(s.token_hash)), "only the hash is stored");
 
@@ -343,13 +356,40 @@ function suite() {
     assert.deepEqual(byId(board.items), byId(legacyBoard.items));
     assert.deepEqual(byId(board.links), byId(legacyBoard.links));
     for (const kind of ["photo", "doc"]) {
-      const f = await fetch(`${accounts.url}/api/files/${fileIds[kind]}`, { headers: as(ownerCookie) });
+      const f = await fetch(v2(accounts, fileIds[kind]), { headers: as(ownerCookie) });
       assert.equal(f.status, 200);
+      noStore(f, "account download");
       assert.equal(md5(Buffer.from(await f.arrayBuffer())), md5(fileBytes[kind]));
+      // The shared board's download path (cached for a year by browsers) is refused, signed in or not.
+      for (const headers of [as(ownerCookie), {}, bearer(API_KEY)]) {
+        const old = await fetch(`${accounts.url}/api/files/${fileIds[kind]}`, { headers });
+        assert.equal(old.status, 404);
+        noStore(old, "legacy path in accounts mode");
+        assert.ok(md5(Buffer.from(await old.arrayBuffer())) !== md5(fileBytes[kind]));
+      }
     }
+    // Errors on the account path aren't cached either.
+    for (const [url, headers, status] of [
+      [v2(accounts, fileIds.doc), {}, 401],
+      [v2(accounts, "bad id!"), as(ownerCookie), 400],
+      [v2(accounts, "syn-nofile1"), as(ownerCookie), 404],
+      [v2(accounts, fileIds.doc), bearer(API_KEY), 401],
+    ]) {
+      const r = await fetch(url, { headers });
+      assert.equal(r.status, status, url);
+      noStore(r, `error ${status}`);
+    }
+    // The page links photos and downloads under the account path only.
     const home = await fetch(`${accounts.url}/`, { headers: as(ownerCookie), redirect: "manual" });
     assert.equal(home.status, 200);
-    assert.match(await home.text(), /Example Arcade/);
+    const html = await home.text();
+    assert.match(html, /Example Arcade/);
+    assert.ok(html.includes(`/api/v2/files/${fileIds.photo}`), "photo served from /api/v2/files");
+    assert.ok(!html.includes(`/api/files/${fileIds.photo}`), "no legacy file URL on the page");
+    // The shared board (mode off) keeps its old caching.
+    const legacyFile = await fetch(`${legacy.url}/api/files/${fileIds.doc}`, { headers: bearer(API_KEY) });
+    assert.equal(legacyFile.headers.get("cache-control"), "private, max-age=31536000, immutable");
+    assert.equal((await fetch(v2(legacy, fileIds.doc), { headers: bearer(API_KEY) })).status, 404, "no v2 path in mode off");
     assert.equal((await fetch(`${accounts.url}/`, { redirect: "manual" })).status, 307);
   });
 
@@ -479,7 +519,9 @@ function suite() {
 
     // Known file ids.
     for (const id of Object.values(fileIds)) {
-      assert.equal((await fetch(`${accounts.url}/api/files/${id}`, { headers: as(bobCookie) })).status, 404);
+      const r = await fetch(v2(accounts, id), { headers: as(bobCookie) });
+      assert.equal(r.status, 404);
+      noStore(r, "foreign file id");
     }
     // Known item and string ids.
     assert.equal((await j(accounts, bobCookie, "PATCH", "/api/items/syn-a1", { text: "pwned" })).status, 404);
@@ -490,7 +532,7 @@ function suite() {
     // Colliding ids create bob's own rows.
     assert.equal((await j(accounts, bobCookie, "POST", "/api/items", { id: "syn-a1", kind: "note", x: 1, y: 1, w: 190, h: 180, text: "Bob's own a1" })).status, 201);
     assert.equal((await j(accounts, bobCookie, "POST", "/api/items", { id: "syn-ph1", kind: "photo", x: 1, y: 1, w: 190, h: 180, fileId: fileIds.photo, fileName: "x.png", mime: "image/png" })).status, 201);
-    assert.equal((await fetch(`${accounts.url}/api/files/${fileIds.photo}`, { headers: as(bobCookie) })).status, 404, "pointing an item at the file doesn't open it");
+    assert.equal((await fetch(v2(accounts, fileIds.photo), { headers: as(bobCookie) })).status, 404, "pointing an item at the file doesn't open it");
     assert.equal((await j(accounts, bobCookie, "POST", "/api/links", { id: "syn-l12", from: "syn-a1", to: "syn-ph1" })).status, 201);
     assert.equal((await j(accounts, bobCookie, "DELETE", "/api/items/syn-ph1")).status, 204, "bob deletes his own item that names the owner's file");
     // Import with colliding ids and strings to the owner's items.
@@ -505,13 +547,29 @@ function suite() {
     const up = await fetch(`${accounts.url}/api/files`, { method: "POST", headers: as(bobCookie, { Origin: accounts.url }), body: fd });
     assert.equal(up.status, 201);
     const bobFile = (await up.json()).id;
-    assert.equal((await fetch(`${accounts.url}/api/files/${bobFile}`, { headers: as(bobCookie) })).status, 200);
-    assert.equal((await fetch(`${accounts.url}/api/files/${bobFile}`, { headers: as(ownerCookie) })).status, 404);
+    assert.equal((await fetch(v2(accounts, bobFile), { headers: as(bobCookie) })).status, 200);
+    assert.equal((await fetch(v2(accounts, bobFile), { headers: as(ownerCookie) })).status, 404);
+
+    // Same file id in two accounts (ids are server-made, so the harness writes
+    // the collision directly): each account gets only its own bytes, uncached.
+    const bobId = (await q("select id from cb_accounts where email_norm = $1", [BOB_EMAIL]))[0].id;
+    const bobBytes = randomBytes(900);
+    await q("insert into cb_files (account_id, id, name, mime, size, data) values ($1, $2, 'same.png', 'image/png', $3, $4)", [bobId, fileIds.photo, bobBytes.length, bobBytes]);
+    for (const [cookie, bytes] of [[ownerCookie, fileBytes.photo], [bobCookie, bobBytes]]) {
+      const r = await fetch(v2(accounts, fileIds.photo), { headers: as(cookie) });
+      assert.equal(r.status, 200);
+      noStore(r, "same-id download");
+      assert.equal(md5(Buffer.from(await r.arrayBuffer())), md5(bytes));
+    }
+    // Bob deleting his item that names that id removes only his copy.
+    assert.equal((await j(accounts, bobCookie, "POST", "/api/items", { id: "syn-same", kind: "photo", x: 1, y: 1, w: 190, h: 180, fileId: fileIds.photo, fileName: "same.png", mime: "image/png" })).status, 201);
+    assert.equal((await j(accounts, bobCookie, "DELETE", "/api/items/syn-same")).status, 204);
+    assert.equal((await fetch(v2(accounts, fileIds.photo), { headers: as(bobCookie) })).status, 404);
 
     // Owner's board, strings and files exactly as before.
     assert.deepEqual(await snapshot(), ownerBefore);
     for (const kind of ["photo", "doc"]) {
-      const f = await fetch(`${accounts.url}/api/files/${fileIds[kind]}`, { headers: as(ownerCookie) });
+      const f = await fetch(v2(accounts, fileIds[kind]), { headers: as(ownerCookie) });
       assert.equal(md5(Buffer.from(await f.arrayBuffer())), md5(fileBytes[kind]));
     }
     const bobNow = await (await fetch(`${accounts.url}/api/board`, { headers: as(bobCookie) })).json();
@@ -558,7 +616,7 @@ function suite() {
     const stored = await q("select * from cb_tokens");
     for (const t of [ownerToken, ownerToken2, bobToken]) assert.ok(!JSON.stringify(stored).includes(t.slice(4)), "no secret at rest");
     // A credential doesn't open REST, the account page or sign-up.
-    for (const path of ["/api/board", "/api/account", `/api/files/${fileIds.doc}`]) {
+    for (const path of ["/api/board", "/api/account", `/api/v2/files/${fileIds.doc}`]) {
       assert.equal((await fetch(`${accounts.url}${path}`, { headers: bearer(ownerToken) })).status, 401, path);
     }
     const page = await fetch(`${accounts.url}/account`, { headers: as(ownerCookie) });
@@ -640,7 +698,9 @@ function suite() {
   test("sessions: sign-out revokes on the server; sign out everywhere; login is rate limited", async () => {
     const second = (await login(accounts, BOB_EMAIL, BOB_PASSWORD)).cookie;
     assert.equal((await fetch(`${accounts.url}/api/board`, { headers: as(second) })).status, 200);
-    assert.equal((await j(accounts, second, "POST", "/api/logout", {})).status, 200);
+    const out = await j(accounts, second, "POST", "/api/logout", {});
+    assert.equal(out.status, 200);
+    assert.equal(out.headers.get("clear-site-data"), '"cache"', "sign-out asks the browser to drop its cache");
     assert.equal((await fetch(`${accounts.url}/api/board`, { headers: as(second) })).status, 401, "revoked server-side, not just cleared");
     assert.equal((await fetch(`${accounts.url}/api/board`, { headers: as(bobCookie) })).status, 200, "other session unaffected");
     const third = (await login(accounts, BOB_EMAIL, BOB_PASSWORD)).cookie;
@@ -666,14 +726,18 @@ function suite() {
     for (const s of variants) {
       for (const [method, path, headers] of [
         ["GET", "/api/board", bearer(API_KEY)],
-        ["GET", `/api/files/${fileIds.doc}`, bearer(API_KEY)],
+        ["GET", `/api/v2/files/${fileIds.doc}`, bearer(API_KEY)],
         ["POST", "/api/login", origin(s)],
         ["POST", "/api/signup", origin(s)],
         ["POST", "/api/mcp", bearer(MCP_KEY)],
       ]) {
         const r = await fetch(`${s.url}${path}`, { method, headers, body: method === "POST" ? "{}" : undefined });
         assert.equal(r.status, 503, `${method} ${path}`);
+        if (path.startsWith("/api/v2/files")) noStore(r, "503 download");
       }
+      const old = await fetch(`${s.url}/api/files/${fileIds.doc}`, { headers: bearer(API_KEY) });
+      assert.equal(old.status, 404, "legacy download path refused");
+      noStore(old, "legacy path, misconfigured");
       const home = await fetch(`${s.url}/`, { redirect: "manual" });
       assert.equal(home.status, 200);
       assert.doesNotMatch(await home.text(), /Example Arcade/);
@@ -714,7 +778,10 @@ function suite() {
     await c.query("insert into board_items (id, data, updated_at) values ('syn-z1', '{\"id\":\"syn-z1\",\"kind\":\"note\",\"text\":\"z\"}', '2020-02-02T00:00:00Z')");
     await c.query("insert into board_files (id, name, mime, size, data, created_at) values ('synfz1', 'z.bin', 'application/octet-stream', 3, '\\x010203', '2020-02-02T00:00:00Z')");
     await c.end();
-    assert.equal((await cli(["migrate", "--apply"], env)).code, 0);
+    const bad = await cli(["migrate", "--apply"], { ...env, AUTH_PASSWORD: LONG_BAD });
+    assert.equal(bad.code, 1);
+    assert.deepEqual(await q("select to_regclass('cb_accounts') t", [], URL2), [{ t: null }], "refused before any change");
+    assert.equal((await cli(["migrate", "--apply"], { ...env, AUTH_PASSWORD: LONG_OK })).code, 0, "exactly 200 characters is accepted");
     const owner1 = await q("select * from cb_accounts", [], URL2);
     assert.equal((await cli(["rollback", "--apply"], env)).code, 0);
     assert.equal((await cli(["rollback", "--apply"], env)).code, 0, "second rollback is a no-op");
@@ -723,6 +790,10 @@ function suite() {
     assert.match(r.out, /re-applied/);
     assert.deepEqual(await q("select * from cb_accounts", [], URL2), owner1, "same owner, same password hash");
     assert.deepEqual(await q("select fenced, rolled_back_at from cb_cutover", [], URL2), [{ fenced: true, rolled_back_at: null }]);
+    // The owner signs in with the 200-character bootstrap password; a 201st character fails.
+    const s2 = await startServer({ ACCOUNTS_MODE: "on", DATABASE_URL: URL2 });
+    assert.equal((await login(s2, OWNER_EMAIL, LONG_OK)).status, 200);
+    assert.equal((await login(s2, OWNER_EMAIL, LONG_BAD)).status, 401);
   });
 
   test("logs and command output carry no secrets, emails or board text", () => {

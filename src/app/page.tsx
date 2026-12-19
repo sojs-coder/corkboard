@@ -17,7 +17,7 @@ export default async function Home() {
     const account = await currentAccount();
     if (!account) redirect("/login");
     const board = await new AccountStore(pool(), account.id).getBoard();
-    return <Board initial={board} canSignOut accountLink />;
+    return <Board initial={board} canSignOut accountLink fileBase="/api/v2/files" />;
   }
   if (!(await isSignedIn())) redirect("/login");
   const board = await (await getStore()).getBoard();

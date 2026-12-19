@@ -1,4 +1,5 @@
 export declare const MAX_PASSWORD: number;
+export declare const MAX_LOGIN_PASSWORD: number;
 export declare function hashPassword(password: string): Promise<string>;
 export declare function verifyPassword(password: string, stored: string | null | undefined): Promise<boolean>;
 export declare function normalizeEmail(input: unknown): string | null;

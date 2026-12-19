@@ -41,10 +41,13 @@ export default function Board({
   initial,
   canSignOut,
   accountLink = false,
+  fileBase = "/api/files",
 }: {
   initial: BoardData;
   canSignOut: boolean;
   accountLink?: boolean;
+  /** Where uploads are downloaded from: /api/files, or /api/v2/files in accounts mode. */
+  fileBase?: string;
 }) {
   const [items, setItems] = useState<Record<string, Item>>(() =>
     Object.fromEntries(initial.items.map((i) => [i.id, i])),
@@ -613,6 +616,7 @@ export default function Board({
                 item={it}
                 selected={it.id === selected}
                 stringFrom={stringMode?.from === it.id}
+                fileBase={fileBase}
               />
             ))}
           </div>
@@ -688,7 +692,7 @@ export default function Board({
                 </a>
               )}
               {sel.fileId && (
-                <a className="button" href={`/api/files/${sel.fileId}`} target="_blank" rel="noreferrer">
+                <a className="button" href={`${fileBase}/${sel.fileId}`} target="_blank" rel="noreferrer">
                   Open
                 </a>
               )}

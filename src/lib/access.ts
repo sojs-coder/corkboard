@@ -28,6 +28,14 @@ export const accountCookieOptions = {
 const json = (status: number, error: string, headers?: HeadersInit) =>
   Response.json({ error }, { status, headers: { "Cache-Control": "no-store", ...headers } });
 
+/**
+ * Sent on account sign-in, sign-up and sign-out: asks the browser to drop
+ * this site's HTTP cache, including any download cached from the shared
+ * board before the cutover. Best effort: browsers that ignore it keep their
+ * cache (see docs/accounts-cutover.md for the manual cleanup).
+ */
+export const CLEAR_CACHE = { "Clear-Site-Data": '"cache"', "Cache-Control": "no-store" };
+
 export const unavailable = () => json(503, "Accounts aren't ready on this server yet.");
 const notSignedIn = () => json(401, "Not signed in");
 

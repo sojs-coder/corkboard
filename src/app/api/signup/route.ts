@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { ACCOUNT_COOKIE, accountCookieOptions, strictSameOrigin, unavailable } from "@/lib/access";
+import { ACCOUNT_COOKIE, accountCookieOptions, CLEAR_CACHE, strictSameOrigin, unavailable } from "@/lib/access";
 import { accountsConfig } from "@/lib/accounts/config";
 import { accountsReady } from "@/lib/accounts/db";
 import { createSession, MIN_PASSWORD, signup } from "@/lib/accounts/service";
@@ -32,5 +32,5 @@ export async function POST(req: Request) {
   const jar = await cookies();
   jar.set(ACCOUNT_COOKIE, await createSession(result.account.id), accountCookieOptions);
   jar.delete(sessionCookie.name);
-  return Response.json({ ok: true }, { status: 201 });
+  return Response.json({ ok: true }, { status: 201, headers: CLEAR_CACHE });
 }

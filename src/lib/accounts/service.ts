@@ -1,9 +1,9 @@
-import { hashPassword, hashSecret, isSecret, newId, newSecret, normalizeEmail, verifyPassword } from "./core.mjs";
+import { hashPassword, hashSecret, isSecret, MAX_LOGIN_PASSWORD, newId, newSecret, normalizeEmail, verifyPassword } from "./core.mjs";
 import { pool } from "./db";
 
 export const SESSION_DAYS = 30;
 export const MIN_PASSWORD = 10;
-export const MAX_PASSWORD_INPUT = 200;
+export const MAX_PASSWORD_INPUT = MAX_LOGIN_PASSWORD;
 export const MAX_TOKENS = 20;
 export const MAX_OPEN_INVITES = 20;
 export const INVITE_DEFAULT_HOURS = 72;

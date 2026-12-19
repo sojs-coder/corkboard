@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { ACCOUNT_COOKIE, accountAccess } from "@/lib/access";
+import { ACCOUNT_COOKIE, accountAccess, CLEAR_CACHE } from "@/lib/access";
 import { accountsConfig } from "@/lib/accounts/config";
 import { revokeAllSessions, revokeSession } from "@/lib/accounts/service";
 import { sameOrigin, sessionCookie } from "@/lib/auth";
@@ -21,6 +21,7 @@ async function accountLogout(req: Request) {
     if (access.denied.status === 401) {
       jar.delete(ACCOUNT_COOKIE);
       jar.delete(sessionCookie.name);
+      return Response.json({ error: "Not signed in" }, { status: 401, headers: CLEAR_CACHE });
     }
     return access.denied;
   }
@@ -29,5 +30,5 @@ async function accountLogout(req: Request) {
   else await revokeSession(jar.get(ACCOUNT_COOKIE)?.value);
   jar.delete(ACCOUNT_COOKIE);
   jar.delete(sessionCookie.name);
-  return Response.json({ ok: true });
+  return Response.json({ ok: true }, { headers: CLEAR_CACHE });
 }

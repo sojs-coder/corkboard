@@ -163,6 +163,10 @@ one):
 TEST_PG_ADMIN_URL=postgres://postgres@127.0.0.1:5432/postgres npm run test:accounts
 ```
 
+`test/accounts-browser.mjs` checks download caching across the cutover in
+a real Chromium. It needs Playwright, which isn't a dependency of this repo,
+so run it where Playwright is installed.
+
 ## Privacy
 
 - Every page and API route checks the session or API key (`/api/mcp` only
@@ -205,7 +209,15 @@ route answers 503 instead of falling back to the shared board.
   only an account session (any `Authorization` header is refused); `/api/mcp`
   takes only an account credential.
 - **Writes** need this site's `Origin` header. Failed sign-ins are limited
-  per email and per client, sign-ups per client.
+  per email and per client, sign-ups per client. Passwords are at most 200
+  characters.
+- **Downloads** come from `/api/v2/files/:id`, sent with
+  `Cache-Control: no-store` (errors too), so a browser shared by two people
+  never keeps one account's files. The shared board's `/api/files/:id`
+  (cached by browsers for a year) answers 404 in accounts mode. Sign-in,
+  sign-up and sign-out ask the browser to clear this site's cache
+  (`Clear-Site-Data: "cache"`); see the cutover docs for browsers that
+  viewed the board before the cutover.
 
 Turning it on for an existing board is a one-time cutover that copies the
 board to the owner's account: see [docs/accounts-cutover.md](docs/accounts-cutover.md).
@@ -217,6 +229,7 @@ Nothing runs it automatically.
 | `POST /api/logout` | Ends this session; `{ "everywhere": true }` ends all. |
 | `POST /api/signup` | `{ invite, email, password }`. Password 10+ characters. |
 | `GET /api/account` | Email, credentials (never their secrets), and the owner's invites. |
+| `GET /api/v2/files/:id` | Download one of this account's uploads (never cached). Replaces `GET /api/files/:id`, which is refused in accounts mode. |
 | `POST /api/account/tokens`, `DELETE /api/account/tokens/:id` | Make (`{ name }`; the secret is in this one response) or revoke an MCP credential. Up to 20 live. |
 | `POST /api/account/invites`, `DELETE /api/account/invites/:id` | Owner only: make (`{ hours }`) or withdraw an invite. |
 

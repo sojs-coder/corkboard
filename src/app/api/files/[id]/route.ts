@@ -1,26 +1,22 @@
 import { boardAccess } from "@/lib/access";
+import { accountsConfig } from "@/lib/accounts/config";
+import { fileResponse } from "@/lib/fileResponse";
 import { isId } from "@/lib/validate";
 
-// Shown in the browser; everything else downloads. SVG is left out on
-// purpose because it can carry scripts.
-const INLINE = /^(image\/(png|jpeg|gif|webp|avif|heic|heif)|application\/pdf|text\/plain|video\/(mp4|quicktime|webm)|audio\/(mpeg|mp4|wav|webm))$/;
-
+/**
+ * Downloads for the shared board (accounts mode off). Its responses may be
+ * cached privately for a year at this URL, so in accounts mode this path is
+ * refused outright; account files live at /api/v2/files/:id, never cached.
+ */
 export async function GET(req: Request, ctx: RouteContext<"/api/files/[id]">) {
+  if (accountsConfig().mode !== "off") {
+    return Response.json({ error: "Not found" }, { status: 404, headers: { "Cache-Control": "no-store" } });
+  }
   const access = await boardAccess(req, "read");
   if (access.denied) return access.denied;
   const { id } = await ctx.params;
   if (!isId(id)) return Response.json({ error: "Bad id" }, { status: 400 });
   const file = await access.store.getFile(id);
   if (!file) return Response.json({ error: "Not found" }, { status: 404 });
-  const inline = INLINE.test(file.meta.mime);
-  const name = encodeURIComponent(file.meta.name);
-  return new Response(Buffer.from(file.data), {
-    headers: {
-      "Content-Type": inline ? file.meta.mime : "application/octet-stream",
-      "Content-Length": String(file.data.byteLength),
-      "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${name}`,
-      "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self'; media-src 'self'",
-      "Cache-Control": "private, max-age=31536000, immutable",
-    },
-  });
+  return fileResponse(file, "private, max-age=31536000, immutable");
 }
