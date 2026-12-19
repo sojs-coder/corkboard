@@ -209,6 +209,8 @@ create table if not exists cb_files (
   created_at timestamptz not null default now(),
   primary key (board_id, id)
 );
+-- With a storage bucket the bytes live there and data is null.
+alter table cb_files alter column data drop not null;
 create table if not exists cb_meta (
   board_id text not null references cb_boards(id) on delete cascade,
   key text not null,

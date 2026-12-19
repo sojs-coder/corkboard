@@ -2,7 +2,7 @@ import { randomUUID } from "crypto";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { BoardStore } from "../store/types";
-import { NOTE_COLORS, STRING_COLORS } from "../types";
+import { MAX_CONTACT_FIELDS, NOTE_COLORS, STRING_COLORS } from "../types";
 import { cleanNewItem, cleanNewLink, isId } from "../validate";
 import {
   composeLink,
@@ -234,19 +234,20 @@ export function createBoardServer(scope: BoardScope): McpServer {
   server.registerTool(
     "pin_item",
     {
-      title: "Pin a note, card, to-do or link",
+      title: "Pin a note, card, to-do, link or contact",
       description:
-        "Adds one new note, card, to-do list or link to the board. Only when the user explicitly asks to pin " +
+        "Adds one new note, card, to-do list, link or contact to the board. Only when the user explicitly asks to pin " +
         "something. A card shows its title as a heading with the body under it; a note shows title and body as " +
         "one piece of paper. A to-do takes `title` and `tasks` (each with `done`), no body. A link takes `url` " +
-        "and an optional `title`, no body; the link is not opened. Text is stored exactly as given. It is " +
+        "and an optional `title`, no body; the link is not opened. A contact takes the person's name as `title` and " +
+        "contact details in `contact`, including optional custom fields. Text is stored exactly as given. It is " +
         "placed beside `near_id` if given, otherwise to the right of everything, at the app's default size. " +
         `${VOICE} Returns the new item's stable id.`,
       inputSchema: z.object({
         board: BOARD,
         kind: z
-          .enum(["note", "card", "todo", "link"])
-          .describe("note: a sticky note. card: an index card with a title. todo: a checklist. link: a web address"),
+          .enum(["note", "card", "todo", "link", "contact"])
+          .describe("note: a sticky note. card: an index card with a title. todo: a checklist. link: a web address. contact: contact card"),
         title: z
           .string()
           .max(300)
@@ -274,6 +275,15 @@ export function createBoardServer(scope: BoardScope): McpServer {
           .optional()
           .describe("To-dos only: the tasks in order. Leave out for an empty list"),
         url: z.string().max(2000).optional().describe("Links only: the web address, https:// or http://"),
+        contact: z.object({
+          email: z.string().max(254).optional(),
+          phone: z.string().max(80).optional(),
+          company: z.string().max(120).optional(),
+          role: z.string().max(120).optional(),
+          website: z.string().max(300).optional(),
+          description: z.string().max(5000).optional(),
+          custom: z.array(z.object({ label: z.string().max(80), value: z.string().max(500) })).max(MAX_CONTACT_FIELDS).optional(),
+        }).optional().describe("Contact details, only for kind=contact"),
         color: z.enum(NOTE_COLORS).optional().describe("Paper color. Default yellow for notes, white for cards"),
         near_id: ID.optional().describe("Place next to this existing item"),
       }),
@@ -285,19 +295,29 @@ export function createBoardServer(scope: BoardScope): McpServer {
         openWorldHint: false,
       },
     },
-    ({ board: boardId, kind, title, body, tasks, url, color, near_id }) =>
+    ({ board: boardId, kind, title, body, tasks, url, contact, color, near_id }) =>
       withBoard(boardId, async (store) => {
         if (tasks !== undefined && kind !== "todo") return fail("Not pinned: tasks are for a to-do only.");
         if (url !== undefined && kind !== "link") return fail("Not pinned: url is for a link only.");
-        if (body !== undefined && (kind === "todo" || kind === "link")) {
-          return fail(`Not pinned: a ${kind === "todo" ? "to-do takes tasks" : "link takes a url and title"}, not a body.`);
+        if (contact !== undefined && kind !== "contact") return fail("Not pinned: contact details are for a contact only.");
+        if (kind === "contact" && !contact) return fail("Not pinned: contact details are required for a contact.");
+        if (body !== undefined && (kind === "todo" || kind === "link" || kind === "contact")) {
+          return fail(`Not pinned: a ${kind === "todo" ? "to-do takes tasks" : kind === "link" ? "link takes a url and title" : "contact takes contact details"}, not a body.`);
         }
         const text =
-          kind === "todo" ? composeTodo(title, tasks) : kind === "link" ? composeLink(url, title) : composeText(title, body, kind);
+          kind === "todo" ? composeTodo(title, tasks) : kind === "link" ? composeLink(url, title) :
+            kind === "contact" ? (title?.trim() || { error: "a contact needs a name" }) : composeText(title, body, kind);
         if (typeof text !== "string") return fail(`Not pinned: ${text.error}.`);
         const board = await store.getBoard();
         if (near_id && !board.items.some((i) => i.id === near_id)) return fail(`Not pinned: no item with id ${near_id}.`);
-        const draft = placeNew(board, randomUUID(), { kind, text, color, nearId: near_id });
+        const draft = placeNew(board, randomUUID(), {
+          kind, text, color, nearId: near_id,
+          ...(contact ? { contact: {
+            email: contact.email ?? "", phone: contact.phone ?? "", company: contact.company ?? "",
+            role: contact.role ?? "", website: contact.website ?? "", description: contact.description ?? "",
+            custom: contact.custom ?? [],
+          } } : {}),
+        });
         // Same validator as the app's own POST /api/items.
         const item = cleanNewItem(draft);
         if (!item || item.text !== text) return fail("Not pinned: the item did not pass validation.");
@@ -310,6 +330,7 @@ export function createBoardServer(scope: BoardScope): McpServer {
           ...(kind === "link" ? { url } : {}),
           position: { x: item.x, y: item.y, w: item.w, h: item.h },
           color: item.color,
+          ...(item.contact ? { contact: item.contact } : {}),
         });
       }),
   );

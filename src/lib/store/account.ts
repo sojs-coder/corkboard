@@ -2,6 +2,9 @@ import type { Pool } from "pg";
 import type { Board, FileMeta, Item, Link } from "../types";
 import { photoKey, PHOTO_SIZES, type PhotoSize } from "../photoSizes";
 import type { BoardStore } from "./types";
+import { bucket } from "./bucket";
+
+const key = (boardId: string, id: string) => `${boardId}/${id}`;
 
 /**
  * One board in accounts mode. The board id is fixed when the store is made,
@@ -76,6 +79,12 @@ export class BoardDbStore implements BoardStore {
         await client.query("delete from cb_files where board_id = $1 and id = any($2)", [this.boardId, PHOTO_SIZES.map((size) => photoKey(fileId, size))]);
       }
       await client.query("commit");
+      const b = bucket();
+      if (fileId && b) {
+        const keys = [fileId, ...PHOTO_SIZES.map((size) => photoKey(fileId, size))].map((id) => key(this.boardId, id));
+        // The rows are gone either way; a leftover object only costs space.
+        b.remove(keys).catch((err) => console.error("bucket cleanup:", err));
+      }
     } catch (err) {
       await client.query("rollback");
       throw err;
@@ -98,32 +107,42 @@ export class BoardDbStore implements BoardStore {
   }
 
   async saveFile(meta: FileMeta, data: Uint8Array) {
+    const b = bucket();
+    if (b) await b.put(key(this.boardId, meta.id), data, meta.mime);
     await this.q(
       "insert into cb_files (board_id, id, name, mime, size, data, created_at) values ($1, $2, $3, $4, $5, $6, $7)",
-      [meta.id, meta.name, meta.mime, meta.size, Buffer.from(data), meta.createdAt],
+      [meta.id, meta.name, meta.mime, meta.size, b ? null : Buffer.from(data), meta.createdAt],
     );
   }
 
   async savePhoto(id: string, size: PhotoSize, data: Uint8Array) {
-    await this.q(
+    const b = bucket();
+    if (b) await b.put(key(this.boardId, photoKey(id, size)), data, "image/webp");
+    const rows = await this.q<{ id: string }>(
       `insert into cb_files (board_id, id, name, mime, size, data, created_at)
        select board_id, $3, name, 'image/webp', $4, $5, created_at
        from cb_files where board_id = $1 and id = $2 for key share
-       on conflict (board_id, id) do nothing`,
-      [id, photoKey(id, size), data.byteLength, Buffer.from(data)],
+       on conflict (board_id, id) do nothing
+       returning id`,
+      [id, photoKey(id, size), data.byteLength, b ? null : Buffer.from(data)],
     );
+    // The photo was deleted meanwhile: drop the copy we just stored.
+    if (b && rows.length === 0) await b.remove([key(this.boardId, photoKey(id, size))]).catch(() => {});
   }
 
   async getFile(id: string, photoSize?: PhotoSize) {
-    const rows = await this.q<{ id: string; name: string; mime: string; size: string; data: Buffer; created_at: Date }>(
+    const rows = await this.q<{ id: string; name: string; mime: string; size: string; data: Buffer | null; created_at: Date }>(
       "select id, name, mime, size, data, created_at from cb_files where board_id = $1 and id = $2",
       [photoSize ? photoKey(id, photoSize) : id],
     );
     const r = rows[0];
     if (!r) return null;
+    // Rows from before the bucket still hold their bytes.
+    const data = r.data ? new Uint8Array(r.data) : await bucket()?.get(key(this.boardId, r.id));
+    if (!data) return null;
     return {
       meta: { id: r.id, name: r.name, mime: r.mime, size: Number(r.size), createdAt: new Date(r.created_at).toISOString() },
-      data: new Uint8Array(r.data),
+      data,
     };
   }
 }

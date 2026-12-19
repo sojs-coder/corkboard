@@ -37,6 +37,7 @@ Set these as environment variables (in your shell, or on the host).
 | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | For the Supabase backend (`supabase/schema.sql`). |
 | `SEED_JSON` / `SEED_FILE` | Optional starter board, loaded once into an empty board. |
 | `MAX_UPLOAD_MB` | Largest upload. Default 25. |
+| `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Accounts mode: keep upload bytes in an S3-compatible bucket (e.g. a Railway Storage Bucket) instead of Postgres. Move existing ones with `node scripts/move-files-to-bucket.mjs`. |
 | `MCP_API_KEY` | Turns on the MCP endpoint (see below). 32+ characters, its own key. |
 | `MCP_ALLOWED_ORIGINS` | Browser origins allowed to call MCP, comma-separated. Default none. |
 | `ACCOUNTS_MODE` | Accounts (see below) are on whenever the board is in Postgres. `off` keeps the single shared board with `AUTH_PASSWORD` instead. |

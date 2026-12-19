@@ -1,4 +1,18 @@
-export type ItemKind = "note" | "card" | "photo" | "file" | "link" | "todo";
+export type ItemKind = "note" | "card" | "photo" | "file" | "link" | "todo" | "contact";
+
+export const CONTACT_FIELDS = [
+  ["email", "Email", 254],
+  ["phone", "Phone", 80],
+  ["company", "Company", 120],
+  ["role", "Role", 120],
+  ["website", "Website", 300],
+] as const;
+export const MAX_CONTACT_FIELDS = 20;
+
+export type Contact = Record<(typeof CONTACT_FIELDS)[number][0], string> & {
+  description: string;
+  custom: { label: string; value: string }[];
+};
 
 export const NOTE_COLORS = ["yellow", "pink", "blue", "green", "white", "orange"] as const;
 export type NoteColor = (typeof NOTE_COLORS)[number];
@@ -22,8 +36,9 @@ export interface Item {
   z: number;
   color: NoteColor;
   pin: PinColor;
-  /** Note text, card title + body, photo caption, file label, or a link's address (plus an optional title line). */
+  /** The item's text or title. For a contact this is their name. */
   text: string;
+  contact?: Contact;
   fileId?: string;
   fileName?: string;
   mime?: string;

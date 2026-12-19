@@ -10,12 +10,16 @@
     stringFrom,
     fileBase,
     scale,
+    onOpenContact,
+    onCopyEmail,
   }: {
     item: Item;
     selected: boolean;
     stringFrom: boolean;
     fileBase: string;
     scale: number;
+    onOpenContact: () => void;
+    onCopyEmail: (email: string) => void;
   } = $props();
 
   function extension(name?: string) {
@@ -51,6 +55,17 @@
     {#if card.body}
       <div class="card-body">
         <Rich text={card.body} />
+      </div>
+    {/if}
+  {:else if item.kind === "contact"}
+    <button class="contact-name" type="button" title="Double-click to open contact" onclick={(e) => e.detail === 0 && onOpenContact()}>
+      {item.text || "Unnamed contact"}
+    </button>
+    {#if item.contact?.email}
+      {@const email = item.contact.email}
+      <div class="contact-email">
+        <span title={email}>{email}</span>
+        <button data-contact-copy type="button" aria-label="Copy email" onclick={() => onCopyEmail(email)}>Copy</button>
       </div>
     {/if}
   {:else if item.kind === "photo"}

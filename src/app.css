@@ -1,6 +1,6 @@
 :root {
-  --hand: "Caveat", "Bradley Hand", "Segoe Print", cursive;
-  --type: "Special Elite", "Courier New", monospace;
+  --hand: "Times New Roman", Times, serif;
+  --type: "Times New Roman", Times, serif;
   --ui: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --wood: #5b3a1f;
   --wood-dark: #3b2412;
@@ -181,6 +181,32 @@ button,
   color: #2a2320;
   margin-top: 4px;
 }
+
+.item-contact {
+  padding: 32px 14px 12px;
+  background: #f5f8ff;
+}
+
+.contact-name {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #1f1b18;
+  font: 23px var(--type);
+  text-align: left;
+}
+
+.contact-name,
+.contact-email span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contact-email { display: flex; align-items: center; gap: 8px; margin-top: 7px; font-size: 14px; }
+.contact-email button { padding: 3px 7px; border: 1px solid #aebcce; border-radius: 5px; background: #fff; color: #20324a; font: inherit; }
 
 .item-photo {
   background: #fdfdfb;
@@ -413,6 +439,8 @@ button,
   bottom: calc(14px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
   display: flex;
+  max-width: calc(100% - 24px);
+  overflow-x: auto;
   gap: 4px;
   padding: 6px;
   border-radius: 18px;
@@ -420,6 +448,38 @@ button,
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.15);
   z-index: 10;
 }
+
+.connection-picker {
+  position: fixed;
+  inset: 8px auto auto 8px;
+  width: min(168px, calc(100% - 16px));
+  max-height: calc(100dvh - 16px);
+  margin: 0;
+  padding: 5px;
+  border: 1px solid #462d1d;
+  border-radius: 10px;
+  background: #382417;
+  color: var(--cream);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
+}
+
+.connection-picker button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.connection-picker button:hover,
+.connection-picker button:focus-visible { background: rgb(255 255 255 / 15%); }
 
 .toolbar button {
   display: flex;
@@ -466,6 +526,12 @@ button,
 .ico-todo { background: #fffdf4; box-shadow: inset 4px 4px 0 -2px #4a3f36; }
 .ico-paste { background: #fdfdfb; border: 2px dashed #8a7f74; }
 .ico-link { background: #fdfdfb; border-left: 4px solid #3d6fb5; }
+.ico-contact {
+  background:
+    radial-gradient(circle, #38577d 3px, transparent 3.5px) center 3px / 8px 8px no-repeat,
+    radial-gradient(ellipse at bottom, #38577d 6px, transparent 6.5px) center 11px / 14px 7px no-repeat,
+    #c4d9f5;
+}
 .ico-string {
   border-radius: 0;
   background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'><path d='M3 5 Q11 19 19 7' fill='none' stroke='%23e53935' stroke-width='2.2'/><circle cx='3' cy='5' r='3' fill='%23ff6b5e'/><circle cx='19' cy='7' r='3' fill='%23ff6b5e'/></svg>") center / contain no-repeat;
@@ -844,6 +910,15 @@ a.chip {
 }
 
 /* boards */
+.font-picker {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.font-picker select {
+  font-size: 17px;
+}
+
 .boardbar {
   position: absolute;
   top: calc(18px + env(safe-area-inset-top));
@@ -857,6 +932,16 @@ a.chip {
 
 .boardbar-name {
   min-width: 0;
+  max-width: 60vw;
+  border: 0;
+  appearance: none;
+  cursor: pointer;
+  padding-right: 28px !important;
+  background-image: linear-gradient(45deg, transparent 50%, #1f1b18 50%), linear-gradient(135deg, #1f1b18 50%, transparent 50%) !important;
+  background-position: calc(100% - 15px) 55%, calc(100% - 10px) 55% !important;
+  background-size: 5px 5px, 5px 5px !important;
+  background-repeat: no-repeat !important;
+  background-color: rgba(255, 253, 244, 0.92) !important;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

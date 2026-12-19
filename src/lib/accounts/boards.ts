@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { isId } from "../validate";
 import { hashSecret, newId } from "./core.mjs";
 import { pool } from "./db";
+import { bucket } from "../store/bucket";
 
 /**
  * Boards, memberships and share codes. Every function takes the acting
@@ -125,8 +126,14 @@ export async function renameBoard(accountId: string, boardId: string, name: stri
 /** Owner only. Its content, members and codes go with it (on delete cascade). */
 export async function deleteBoard(accountId: string, boardId: string): Promise<boolean> {
   if (!isId(boardId)) return false;
+  const files = await pool().query<{ id: string }>("select id from cb_files where board_id = $1", [boardId]);
   const r = await pool().query(`delete from cb_boards where id = $2 and ${IS_OWNER}`, [accountId, boardId]);
-  return (r.rowCount ?? 0) > 0;
+  const deleted = (r.rowCount ?? 0) > 0;
+  const b = bucket();
+  // ponytail: a file uploaded between the two queries is left in the bucket; it only costs space.
+  if (deleted && b && files.rows.length)
+    b.remove(files.rows.map((f) => `${boardId}/${f.id}`)).catch((err) => console.error("bucket cleanup:", err));
+  return deleted;
 }
 
 /** Editors only: the owner deletes the board instead. */

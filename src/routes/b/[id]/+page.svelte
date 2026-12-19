@@ -14,6 +14,7 @@
       initial={data.board}
       boardId={data.boardId}
       boardName={data.boardName}
+      boards={data.boards}
       role={data.role}
       canSignOut={true}
       accountLink={true}

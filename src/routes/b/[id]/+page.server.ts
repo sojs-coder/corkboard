@@ -15,13 +15,15 @@ export const load: PageServerLoad = async ({ params }) => {
   if (!account) redirect(307, "/login");
   const { id } = params;
   const found = isId(id) ? await boardStoreFor(account.id, id) : null;
-  const info = found ? (await listBoards(account.id)).find((b) => b.id === id) : undefined;
+  const boards = found ? await listBoards(account.id) : [];
+  const info = boards.find((b) => b.id === id);
   if (!found || !info) error(404, "Not found");
   return {
     unavailable: false as const,
     board: await found.store.getBoard(),
     boardId: id,
     boardName: info.name,
+    boards: boards.map((b) => ({ id: b.id, name: b.name })),
     role: found.role,
     fileBase: `/api/v2/boards/${encodeURIComponent(id)}/files`,
   };

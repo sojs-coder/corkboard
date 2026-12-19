@@ -1,7 +1,7 @@
-import { type Item, type ItemKind, type Link, NOTE_COLORS, PIN_COLORS, STRING_COLORS } from "./types";
+import { type Contact, type Item, type ItemKind, type Link, MAX_CONTACT_FIELDS, NOTE_COLORS, PIN_COLORS, STRING_COLORS } from "./types";
 
 const ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
-const KINDS: ItemKind[] = ["note", "card", "photo", "file", "link", "todo"];
+const KINDS: ItemKind[] = ["note", "card", "photo", "file", "link", "todo", "contact"];
 export const MAX_TEXT = 5000;
 const LIMIT = 1_000_000;
 
@@ -22,6 +22,24 @@ function str(v: unknown, max: number): string | undefined {
   return typeof v === "string" ? v.slice(0, max) : undefined;
 }
 
+function cleanContact(input: unknown): Contact | undefined {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return;
+  const contact = input as Record<string, unknown>;
+  const custom = Array.isArray(contact.custom) ? contact.custom.slice(0, MAX_CONTACT_FIELDS) : [];
+  return {
+    email: str(contact.email, 254)?.trim() ?? "",
+    phone: str(contact.phone, 80)?.trim() ?? "",
+    company: str(contact.company, 120)?.trim() ?? "",
+    role: str(contact.role, 120)?.trim() ?? "",
+    website: str(contact.website, 300)?.trim() ?? "",
+    description: str(contact.description, MAX_TEXT) ?? "",
+    custom: custom.flatMap((field) => {
+      const label = str(field?.label, 80)?.trim();
+      return label ? [{ label, value: str(field?.value, 500) ?? "" }] : [];
+    }),
+  };
+}
+
 /** Fields a client may change on an existing item. Unknown fields are dropped. */
 export function cleanPatch(input: unknown): Partial<Item> {
   if (!input || typeof input !== "object") return {};
@@ -36,6 +54,7 @@ export function cleanPatch(input: unknown): Partial<Item> {
   const color = oneOf(o.color, NOTE_COLORS); if (color) out.color = color;
   const pin = oneOf(o.pin, PIN_COLORS); if (pin) out.pin = pin;
   const text = str(o.text, MAX_TEXT); if (text !== undefined) out.text = text;
+  const contact = cleanContact(o.contact); if (contact) out.contact = contact;
   return out;
 }
 
@@ -68,6 +87,7 @@ export function cleanNewItem(input: unknown): Item | null {
     item.fileName = str(o.fileName, 300) ?? "file";
     item.mime = str(o.mime, 200) ?? "application/octet-stream";
   }
+  if (kind === "contact" && p.contact) item.contact = p.contact;
   return item;
 }
 

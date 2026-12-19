@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import type { TokenInfo } from "#lib/accounts/service";
   import { send as call } from "./api";
+  import { FONTS, applyFont, savedFont, type FontKey } from "#lib/fonts";
 
   let {
     email,
@@ -56,6 +57,11 @@
       await call("POST", "/api/logout", { everywhere });
       window.location.href = "/login";
     });
+
+  let font = $state<FontKey>("times");
+  $effect(() => {
+    font = savedFont();
+  });
 </script>
 
 <div class="account-card">
@@ -75,9 +81,19 @@
   {/if}
   {#if error}<p class="login-error">{error}</p>{/if}
 
+  <h2>Font</h2>
+  <label class="font-picker">
+    <span class="account-muted">Board text</span>
+    <select bind:value={font} onchange={() => applyFont(font, true)} style:font-family={FONTS[font].hand}>
+      {#each Object.entries(FONTS) as [key, f] (key)}
+        <option value={key} style:font-family={f.hand}>{f.label}</option>
+      {/each}
+    </select>
+  </label>
+
   <h2>MCP credentials</h2>
   <p class="account-muted">
-    Each one lets an AI client read your main board (the first one you made) and pin notes and string to it, through
+    Each one lets an AI client read every board you're on and pin notes and string to them (your first board unless it names another), through
     <code>/api/mcp</code> with the header <code>Authorization: Bearer …</code>. Give each client its own,
     and revoke any you no longer use.
   </p>

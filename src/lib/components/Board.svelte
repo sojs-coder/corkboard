@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import {
     type Board as BoardData,
     type Item,
@@ -11,6 +11,7 @@
   import ItemView from "./ItemView.svelte";
   import Strings from "./Strings.svelte";
   import EditDialog from "./EditDialog.svelte";
+  import ContactDialog from "./ContactDialog.svelte";
   import FilePreview from "./FilePreview.svelte";
   import { pinPoint } from "./geometry";
   import { api, ApiError, newId } from "./api";
@@ -25,6 +26,7 @@
   }
 
   type Target = { kind: "item"; id: string } | { kind: "link"; id: string } | { kind: "bg" };
+  type Connection = { from: string; at: { x: number; y: number } };
 
   type Gesture =
     | { t: "none" }
@@ -37,6 +39,10 @@
   const MIN_S = 0.12;
   const MAX_S = 3;
   const TAP_SLOP = 6;
+  const ITEM_CHOICES = [
+    ["note", "Note"], ["card", "Card"], ["contact", "Contact"], ["todo", "To-do"],
+    ["link", "Link"], ["photo", "Photo"], ["file", "File"],
+  ] as const;
   const clampS = (s: number) => Math.min(MAX_S, Math.max(MIN_S, s));
   const tilt = () => Math.round((Math.random() * 6 - 3) * 10) / 10;
 
@@ -47,6 +53,7 @@
     fileBase = "/api/files",
     boardId,
     boardName,
+    boards = [],
     role,
   }: {
     initial: BoardData;
@@ -57,6 +64,8 @@
     /** Accounts mode with several boards: which one this is. Unset means the single board. */
     boardId?: string;
     boardName?: string;
+    /** The account's boards, for the switcher. */
+    boards?: { id: string; name: string }[];
     role?: "owner" | "editor";
   } = $props();
 
@@ -75,7 +84,9 @@
   let selectedLink = $state<string | null>(null);
   let stringMode = $state.raw<{ from: string | null } | null>(null);
   let draftString = $state.raw<{ from: string; end: { x: number; y: number }; to?: string } | null>(null);
+  let connectionDrop = $state.raw<(Connection & { x: number; y: number }) | null>(null);
   let editing = $state<string | null>(null);
+  let newDraft = $state.raw<{ item: Item; connection?: Connection } | null>(null);
   let previewing = $state<{ url: string; name: string } | null>(null);
   let toast = $state<string | null>(null);
   let ready = $state(false);
@@ -88,6 +99,8 @@
   let photoInput: HTMLInputElement;
   let fileInput: HTMLInputElement;
   let importInput: HTMLInputElement;
+  let connectionPicker = $state<HTMLElement>();
+  let attachTo: Connection | undefined;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Svelte state is read live, so these need no ref mirror as in React.
@@ -233,12 +246,24 @@
     save(api("PATCH", `/api/items/${id}${q}`, patch));
   };
 
-  const addItem = (item: Item, edit = false) => {
-    updateItems((cur) => ({ ...cur, [item.id]: item }));
-    selected = item.id;
-    selectedLink = null;
-    save(api("POST", `/api/items${q}`, item));
-    if (edit) editing = item.id;
+  const addItem = (item: Item, edit = false, from?: string) => {
+    const show = () => {
+      updateItems((cur) => ({ ...cur, [item.id]: item }));
+      selected = item.id;
+      selectedLink = null;
+      if (edit) editing = item.id;
+    };
+    const created = api("POST", `/api/items${q}`, item);
+    if (from) {
+      save(created.then(() => {
+        show();
+        if (items[from]) addLink(from, item.id);
+        else say("Item added. The starting pin was removed.");
+      }));
+    } else {
+      show();
+      save(created);
+    }
   };
 
   const deleteItem = (id: string) => {
@@ -260,7 +285,10 @@
     }
     const link: Link = { id: newId(), from, to, color: "red" };
     links = [...links, link];
-    save(api("POST", `/api/links${q}`, link));
+    api("POST", `/api/links${q}`, link).catch(() => {
+      links = links.filter((l) => l.id !== link.id);
+      say("Couldn't save that string. Check your connection.");
+    });
   };
 
   const deleteLink = (id: string) => {
@@ -306,15 +334,39 @@
     };
   };
 
-  const addNote = () => addItem(newItem("note", {}), true);
-  const addCard = () =>
-    addItem(newItem("card", { w: 250, h: 130, color: "white", pin: "red", rot: tilt() / 2 }), true);
+  function atConnection(item: Item, connection?: Connection) {
+    if (!connection) return item;
+    const pin = pinPoint(item);
+    return { ...item, x: Math.round(item.x + connection.at.x - pin.x), y: Math.round(item.y + connection.at.y - pin.y) };
+  }
 
-  const addTodo = () =>
-    addItem(newItem("todo", { w: 250, h: 200, color: "white", text: "To do\n", rot: tilt() / 2 }), true);
-  const addWebLink = () => addItem(newItem("link", { w: 240, h: 110, color: "white", rot: tilt() / 2 }), true);
+  const addTextItem = (kind: Exclude<ItemKind, "photo" | "file">, connection?: Connection) => {
+    const defaults = {
+      note: {},
+      card: { w: 250, h: 130, color: "white", pin: "red", rot: tilt() / 2 },
+      contact: { w: 290, h: 114, color: "white", pin: "blue", rot: tilt() / 2 },
+      todo: { w: 250, h: 200, color: "white", text: "To do\n", rot: tilt() / 2 },
+      link: { w: 240, h: 110, color: "white", rot: tilt() / 2 },
+    } satisfies Record<Exclude<ItemKind, "photo" | "file">, Partial<Item>>;
+    const item = atConnection(newItem(kind, defaults[kind], connection?.at), connection);
+    if (connection || kind === "contact") {
+      newDraft = { item, connection };
+      editing = item.id;
+    } else {
+      addItem(item, true);
+    }
+  };
 
-  const upload = async (file: File, at?: { x: number; y: number }) => {
+  const copyEmail = async (email: string) => {
+    try {
+      await navigator.clipboard.writeText(email);
+      say("Email copied.");
+    } catch {
+      say("Clipboard unavailable. Open the contact to select the email.");
+    }
+  };
+
+  const upload = async (file: File, at?: { x: number; y: number }, connection?: Connection) => {
     say(`Pinning ${file.name}…`);
     const fd = new FormData();
     fd.append("file", file);
@@ -348,20 +400,65 @@
       });
     }
     const common = { fileId: meta.id, fileName: meta.name, mime: meta.mime, color: "white" as const };
+    let item: Item;
     if (size) {
       const imgW = 220;
       const imgH = Math.round(Math.min(330, Math.max(120, (imgW * size.h) / size.w)));
-      addItem(newItem("photo", { ...common, w: 240, h: 10 + imgH + 46, text: "" }, at));
+      item = newItem("photo", { ...common, w: 240, h: 10 + imgH + 46, text: "" }, at);
     } else {
-      addItem(newItem("file", { ...common, w: 210, h: 150, text: meta.name.replace(/\.[^.]+$/, "") }, at));
+      item = newItem("file", { ...common, w: 210, h: 150, text: meta.name.replace(/\.[^.]+$/, "") }, at);
     }
+    addItem(atConnection(item, connection), false, connection?.from);
     say(`Pinned ${file.name}.`);
   };
 
+  const pickFiles = (input: HTMLInputElement, connection?: Connection) => {
+    attachTo = connection;
+    input.click();
+  };
+
   const onFiles = (list: FileList | null) => {
+    const connection = attachTo;
+    attachTo = undefined;
     if (!list) return;
-    const c = screenCenter();
-    Array.from(list).forEach((f, i) => upload(f, { x: c.x + i * 30, y: c.y + i * 30 }));
+    const c = connection?.at ?? screenCenter();
+    Array.from(list).forEach((f, i) => {
+      const at = { x: c.x + i * 30, y: c.y + i * 30 };
+      return upload(f, at, connection ? { from: connection.from, at } : undefined);
+    });
+  };
+
+  const closeConnectionPicker = () => {
+    connectionPicker?.hidePopover();
+    connectionDrop = null;
+  };
+
+  const dismissConnectionPicker = (e: PointerEvent) => {
+    if (connectionDrop && !connectionPicker?.contains(e.target as Node)) closeConnectionPicker();
+  };
+
+  const openConnectionPicker = async (e: PointerEvent, from: string) => {
+    const p = local(e);
+    const at = { x: (p.x - view.x) / view.s, y: (p.y - view.y) / view.s };
+    const drop = { from, at, x: e.clientX, y: e.clientY };
+    connectionDrop = drop;
+    await tick();
+    const picker = connectionPicker;
+    if (connectionDrop !== drop || !picker) return;
+    picker.showPopover();
+    const { width, height } = picker.getBoundingClientRect();
+    picker.style.left = `${Math.max(8, Math.min(drop.x, innerWidth - width - 8))}px`;
+    picker.style.top = `${Math.max(8, Math.min(drop.y, innerHeight - height - 8))}px`;
+    picker.querySelector("button")?.focus();
+  };
+
+  const chooseConnectedItem = (kind: ItemKind, connection: Connection) => {
+    closeConnectionPicker();
+    if (kind === "photo" || kind === "file") {
+      pickFiles(kind === "photo" ? photoInput : fileInput, connection);
+    } else {
+      addTextItem(kind, connection);
+    }
   };
 
   // ---------- pointer gestures ----------
@@ -382,11 +479,10 @@
     return { kind: "bg" };
   };
 
-  const stringTarget = (e: PointerEvent, from: string) => {
+  const pointerTarget = (e: PointerEvent) => {
     // Pointer capture keeps events on the viewport, even over another item.
     const node = document.elementFromPoint(e.clientX, e.clientY);
-    const target = targetOf(node);
-    return container.contains(node) && target.kind === "item" && target.id !== from ? items[target.id] : undefined;
+    return container.contains(node) ? targetOf(node) : null;
   };
 
   const startPinch = () => {
@@ -414,12 +510,13 @@
   const onPointerDown = (e: PointerEvent) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (editing || previewing) return;
+    const node = e.target as Element;
+    if (!stringMode && node.closest("[data-contact-copy]")) return;
     container?.setPointerCapture(e.pointerId);
     const p = local(e);
     pointers.set(e.pointerId, p);
     if (pointers.size === 1) {
       const target = targetOf(e.target);
-      const node = e.target as Element;
       if (target.kind === "item" && !stringMode && node.closest("[data-pin-id]")) {
         gesture = { t: "string", id: target.id, sx: p.x, sy: p.y };
       } else if (target.kind === "item" && node.closest("[data-resize]")) {
@@ -447,7 +544,8 @@
     const g = gesture;
     if (g.t === "string") {
       if (!draftString && Math.hypot(p.x - g.sx, p.y - g.sy) < TAP_SLOP) return;
-      const to = stringTarget(e, g.id);
+      const target = pointerTarget(e);
+      const to = target?.kind === "item" && target.id !== g.id ? items[target.id] : undefined;
       const end = to ? pinPoint(to) : { x: (p.x - view.x) / view.s, y: (p.y - view.y) / view.s };
       draftString = { from: g.id, to: to?.id, end };
       return;
@@ -512,8 +610,9 @@
       draftString = null;
       if (e.type !== "pointerup") return;
       if (dragged) {
-        const to = stringTarget(e, g.id);
-        if (to) addLink(g.id, to.id);
+        const target = pointerTarget(e);
+        if (target?.kind === "item" && target.id !== g.id) addLink(g.id, target.id);
+        else if (target?.kind === "bg") void openConnectionPicker(e, g.id);
       } else {
         onTap({ kind: "item", id: g.id });
       }
@@ -563,6 +662,13 @@
 
   const onKey = (e: KeyboardEvent) => {
     if (editing || previewing || e.defaultPrevented || e.isComposing) return;
+    if (connectionDrop) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeConnectionPicker();
+      }
+      return;
+    }
     const target = e.target instanceof HTMLElement ? e.target : null;
     if (target?.isContentEditable || target?.closest("input, textarea, select, [role='textbox']")) return;
 
@@ -621,7 +727,7 @@
 
   /** Ctrl+V / ⌘V anywhere on the board (not while typing in a field). Files win over text. */
   const onPaste = (e: ClipboardEvent) => {
-    if (editing || previewing) return;
+    if (editing || previewing || connectionDrop) return;
     const t = e.target instanceof HTMLElement ? e.target : null;
     if (t?.isContentEditable || t?.closest("input, textarea, select, [role='textbox']")) return;
     const files = Array.from(e.clipboardData?.files ?? []);
@@ -661,6 +767,20 @@
 
   const sorted = $derived(Object.values(items).sort((a, b) => a.z - b.z));
   const sel = $derived(selected ? (items[selected] ?? null) : null);
+  const editItem = $derived(editing ? (newDraft?.item ?? items[editing]) : null);
+  const visibleDraft = $derived(draftString ?? (connectionDrop ? { from: connectionDrop.from, end: connectionDrop.at } : null));
+
+  function cancelEdit() {
+    newDraft = null;
+    editing = null;
+  }
+
+  function saveEdit(patch: Partial<Item>) {
+    if (!editItem) return;
+    if (newDraft) addItem({ ...editItem, ...patch }, false, newDraft.connection?.from);
+    else patchItem(editItem.id, patch);
+    cancelEdit();
+  }
   // Whole pixels, so the cork tiles meet without hairline seams.
   const corkSize = $derived(Math.max(8, Math.round(520 * view.s)));
   const bx = $derived(Math.round(view.x));
@@ -698,7 +818,7 @@
   };
 </script>
 
-<svelte:window onkeydown={onKey} onpaste={onPaste} />
+<svelte:window onkeydown={onKey} onpaste={onPaste} onpointerdown={dismissConnectionPicker} />
 
 <div bind:this={app} class="app{boardId ? ' has-board' : ''}">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -722,13 +842,15 @@
           <ItemView
             item={it}
             selected={it.id === selected}
-            stringFrom={(draftString?.from ?? stringMode?.from) === it.id}
+            stringFrom={(visibleDraft?.from ?? stringMode?.from) === it.id}
             scale={view.s}
             {fileBase}
+            onOpenContact={() => (editing = it.id)}
+            onCopyEmail={copyEmail}
           />
         {/each}
       </div>
-      <Strings {items} {links} {selectedLink} draft={draftString} />
+      <Strings {items} {links} {selectedLink} draft={visibleDraft} />
       <div class="layer-pins">
         {#each sorted as it (it.id)}
           {@const p = pinPoint(it)}
@@ -757,7 +879,19 @@
     <div class="boardbar" hidden={!!stringMode}>
       <a class="chip" href="/">← Boards</a>
       {#if boardName}
-        <span class="boardbar-name" title={boardName}>{boardName}</span>
+        <select
+          class="boardbar-name"
+          title="Switch board"
+          aria-label="Switch board"
+          value={boardId}
+          onchange={(e) => {
+            if (e.currentTarget.value !== boardId) window.location.href = `/b/${encodeURIComponent(e.currentTarget.value)}`;
+          }}
+        >
+          {#each boards.length ? boards : [{ id: boardId ?? "", name: boardName }] as b (b.id)}
+            <option value={b.id}>{b.name}</option>
+          {/each}
+        </select>
       {/if}
     </div>
   {/if}
@@ -833,32 +967,54 @@
     <FilePreview {...previewing} onClose={() => (previewing = null)} />
   {/if}
 
+  {#if connectionDrop}
+    {@const drop = connectionDrop}
+    <div
+      bind:this={connectionPicker}
+      class="connection-picker"
+      popover="manual"
+      role="group"
+      aria-label="Add connected item"
+    >
+      {#each ITEM_CHOICES as [kind, label] (kind)}
+        <button type="button" onclick={() => chooseConnectedItem(kind, drop)}>
+          <i class="ico ico-{kind}" aria-hidden="true"></i>
+          {label}
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   <nav class="toolbar" aria-label="Add to the board">
-    <button onclick={addNote} aria-keyshortcuts="N" title="New note (N)">
+    <button onclick={() => addTextItem("note")} aria-keyshortcuts="N" title="New note (N)">
       <i class="ico ico-note"></i>
       Note
     </button>
-    <button onclick={addCard} aria-keyshortcuts="C" title="New card (C)">
+    <button onclick={() => addTextItem("card")} aria-keyshortcuts="C" title="New card (C)">
       <i class="ico ico-card"></i>
       Card
+    </button>
+    <button onclick={() => addTextItem("contact")} aria-keyshortcuts="K" title="New contact (K)">
+      <i class="ico ico-contact"></i>
+      Contact
     </button>
     <button onclick={pasteButton} title="Paste from the clipboard (or press Ctrl+V)">
       <i class="ico ico-paste"></i>
       Paste
     </button>
-    <button onclick={addTodo} aria-keyshortcuts="T" title="New to-do list (T)">
+    <button onclick={() => addTextItem("todo")} aria-keyshortcuts="T" title="New to-do list (T)">
       <i class="ico ico-todo"></i>
       To-do
     </button>
-    <button onclick={addWebLink} aria-keyshortcuts="L" title="New link (L)">
+    <button onclick={() => addTextItem("link")} aria-keyshortcuts="L" title="New link (L)">
       <i class="ico ico-link"></i>
       Link
     </button>
-    <button onclick={() => photoInput?.click()} aria-keyshortcuts="P" title="Add photo (P)">
+    <button onclick={() => pickFiles(photoInput)} aria-keyshortcuts="P" title="Add photo (P)">
       <i class="ico ico-photo"></i>
       Photo
     </button>
-    <button onclick={() => fileInput?.click()} aria-keyshortcuts="F" title="Add file (F)">
+    <button onclick={() => pickFiles(fileInput)} aria-keyshortcuts="F" title="Add file (F)">
       <i class="ico ico-file"></i>
       File
     </button>
@@ -874,6 +1030,7 @@
     accept="image/*"
     multiple
     hidden
+    oncancel={() => (attachTo = undefined)}
     onchange={(e) => {
       onFiles(e.currentTarget.files);
       e.currentTarget.value = "";
@@ -894,21 +1051,20 @@
     type="file"
     multiple
     hidden
+    oncancel={() => (attachTo = undefined)}
     onchange={(e) => {
       onFiles(e.currentTarget.files);
       e.currentTarget.value = "";
     }}
   />
 
-  {#if editing && items[editing]}
-    {@const id = editing}
-    <EditDialog
-      item={items[id]}
-      onCancel={() => (editing = null)}
-      onSave={(patch) => {
-        patchItem(id, patch);
-        editing = null;
-      }}
+  {#if editItem?.kind === "contact"}
+    <ContactDialog
+      item={editItem}
+      onCancel={cancelEdit}
+      onSave={(text, contact) => saveEdit({ text, contact })}
     />
+  {:else if editItem}
+    <EditDialog item={editItem} onCancel={cancelEdit} onSave={saveEdit} />
   {/if}
 </div>

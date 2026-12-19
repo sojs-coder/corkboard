@@ -1,5 +1,5 @@
 import { createHash } from "crypto";
-import { type Board, type Item, type Link, NOTE_COLORS, type NoteColor, PIN_COLORS, type PinColor } from "../types";
+import { type Board, type Contact, type Item, type Link, NOTE_COLORS, type NoteColor, PIN_COLORS, type PinColor } from "../types";
 import { MAX_TEXT } from "../validate";
 import { linkParts, todoParts } from "../components/text";
 
@@ -322,11 +322,12 @@ function hash(id: string): number {
   return createHash("sha256").update(id).digest().readUInt32BE(0);
 }
 
-export type PinKind = "note" | "card" | "todo" | "link";
+export type PinKind = "note" | "card" | "todo" | "link" | "contact";
 
 export interface NewPinned {
   kind: PinKind;
   text: string;
+  contact?: Contact;
   color?: NoteColor;
   nearId?: string;
 }
@@ -343,9 +344,9 @@ export function placeNew(board: Board, id: string, input: NewPinned): Item {
   const paper = input.kind === "note";
   const wide = !paper;
   const lines = input.text.split("\n").reduce((n, line) => n + Math.max(1, Math.ceil(line.length / (wide ? 30 : 22))), 0);
-  const w = { note: 190, card: 250, todo: 250, link: 240 }[input.kind];
-  const minH = { note: 180, card: 130, todo: 200, link: 110 }[input.kind];
-  const h = input.kind === "link" ? minH : Math.min(600, Math.max(minH, 50 + lines * (input.kind === "todo" ? 28 : 24)));
+  const w = { note: 190, card: 250, todo: 250, link: 240, contact: 290 }[input.kind];
+  const minH = { note: 180, card: 130, todo: 200, link: 110, contact: 114 }[input.kind];
+  const h = input.kind === "link" || input.kind === "contact" ? minH : Math.min(600, Math.max(minH, 50 + lines * (input.kind === "todo" ? 28 : 24)));
   const gap = 40;
   let x = 0;
   let y = 0;
@@ -373,8 +374,9 @@ export function placeNew(board: Board, id: string, input: NewPinned): Item {
     rot: Math.round(tilt * 10) / 10,
     z,
     color: input.color ?? (paper ? "yellow" : "white"),
-    pin: card ? "red" : (PIN_COLORS[r % 4] as PinColor),
+    pin: input.kind === "contact" ? "blue" : card ? "red" : (PIN_COLORS[r % 4] as PinColor),
     text: input.text,
+    ...(input.contact ? { contact: input.contact } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
