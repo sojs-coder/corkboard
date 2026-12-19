@@ -1061,6 +1061,7 @@
   {#if editItem?.kind === "contact"}
     <ContactDialog
       item={editItem}
+      {boardId}
       onCancel={cancelEdit}
       onSave={(text, contact) => saveEdit({ text, contact })}
     />

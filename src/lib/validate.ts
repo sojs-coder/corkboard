@@ -22,7 +22,7 @@ function str(v: unknown, max: number): string | undefined {
   return typeof v === "string" ? v.slice(0, max) : undefined;
 }
 
-function cleanContact(input: unknown): Contact | undefined {
+export function cleanContact(input: unknown): Contact | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)) return;
   const contact = input as Record<string, unknown>;
   const custom = Array.isArray(contact.custom) ? contact.custom.slice(0, MAX_CONTACT_FIELDS) : [];

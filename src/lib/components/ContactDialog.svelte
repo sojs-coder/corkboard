@@ -2,12 +2,40 @@
   import { onMount, untrack } from "svelte";
   import { CONTACT_FIELDS, MAX_CONTACT_FIELDS, type Contact, type Item } from "#lib/types";
   import { MAX_TEXT } from "#lib/validate";
+  import { contactKey, mergeContacts } from "#lib/contacts";
 
-  let { item, onSave, onCancel }: {
+  let { item, boardId, onSave, onCancel }: {
     item: Item;
+    /** Set in accounts mode: the same person is then shared across the account's boards. */
+    boardId?: string;
     onSave: (name: string, contact: Contact) => void;
     onCancel: () => void;
   } = $props();
+
+  type Copy = { boardId: string; boardName: string; itemId: string };
+  let people = $state<{ name: string; boards: string[] }[]>([]);
+  let elsewhere = $state<Copy[]>([]);
+  let shared = $state(false); // the contacts API answered: save to every copy
+
+  /** Folds in what other copies of this person already know. */
+  async function lookUp(who: string) {
+    if (!boardId || !who.trim()) return void (elsewhere = []);
+    const res = await fetch(`/api/contacts?name=${encodeURIComponent(who)}`).catch(() => null);
+    if (!res?.ok) return;
+    const { copies, merged } = (await res.json()) as { copies: Copy[]; merged: Contact | null };
+    shared = true;
+    elsewhere = copies.filter((c) => !(c.boardId === boardId && c.itemId === item.id));
+    if (merged && elsewhere.length) contact = mergeContacts([$state.snapshot(contact), merged]);
+  }
+
+  let looked = untrack(() => contactKey(item.text));
+  const nameChanged = () => {
+    if (contactKey(name) === looked) return;
+    looked = contactKey(name);
+    lookUp(name);
+  };
+
+  const boardNames = $derived([...new Set(elsewhere.map((c) => (c.boardId === boardId ? "this board" : c.boardName)))]);
 
   let dialog: HTMLDialogElement;
   let name = $state(untrack(() => item.text));
@@ -17,7 +45,15 @@
     custom: item.contact?.custom.map((field) => ({ ...field })) ?? [],
   })));
 
-  onMount(() => dialog.showModal());
+  onMount(() => {
+    dialog.showModal();
+    if (!boardId) return;
+    lookUp(item.text);
+    fetch("/api/contacts")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && (people = d.people))
+      .catch(() => {});
+  });
 
   const cancel = () => {
     dialog.close();
@@ -33,10 +69,24 @@
     e.preventDefault();
     if (!name.trim()) return;
     dialog.close();
-    onSave(name.trim(), $state.snapshot(contact));
+    const saved = $state.snapshot(contact);
+    onSave(name.trim(), saved);
+    // Every other copy of this person gets the same details.
+    if (shared)
+      fetch("/api/contacts", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: name.trim(), contact: saved }),
+      }).catch(() => {});
   }}>
     <h2 id="contact-title">Contact details</h2>
-    <label>Name <input class="contact-name-input" bind:value={name} maxlength={160} required /></label>
+    <label>Name <input class="contact-name-input" bind:value={name} maxlength={160} required list="contact-people" autocomplete="off" onchange={nameChanged} /></label>
+    <datalist id="contact-people">
+      {#each people as p (p.name)}<option value={p.name}>{p.boards.join(", ")}</option>{/each}
+    </datalist>
+    {#if elsewhere.length}
+      <p class="elsewhere">Also on {boardNames.join(", ")}. Their details are combined here, and saving updates every copy.</p>
+    {/if}
     <div class="contact-fields">
       {#each CONTACT_FIELDS as [key, label, max] (key)}
         <label>
@@ -102,6 +152,7 @@
   }
   input:focus, textarea:focus { border-bottom-color: var(--ink); }
   .contact-name-input { font-size: 20px; font-weight: 600; }
+  .elsewhere { margin: -6px 0 16px; padding-left: 10px; border-left: 2px solid #1c1c1a; font: 13px var(--ui); color: #555; }
   textarea { resize: vertical; }
   .contact-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 0 24px; }
   fieldset { min-width: 0; margin: 6px 0 0; padding: 0; border: 0; }
