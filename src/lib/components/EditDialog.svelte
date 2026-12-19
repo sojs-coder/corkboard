@@ -7,6 +7,8 @@
     card: "Card (first line is the title)",
     photo: "Caption",
     file: "Label",
+    todo: "To-do list (first line is the title, then one task per line; [x] marks one done)",
+    link: "Link (the web address, and a title if you like)",
   };
 
   let {

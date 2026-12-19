@@ -1,5 +1,6 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import type { Board, FileMeta, Item, Link } from "../types";
+import { photoKey, PHOTO_SIZES, type PhotoSize } from "../photoSizes";
 import type { BoardStore } from "./types";
 
 const BUCKET = "board-files";
@@ -75,8 +76,8 @@ export class SupabaseStore implements BoardStore {
     this.check(await this.db.from("board_items").delete().eq("id", id));
     const fileId = row.data.fileId;
     if (fileId) {
-      await this.db.storage.from(BUCKET).remove([fileId]);
       this.check(await this.db.from("board_files").delete().eq("id", fileId));
+      await this.db.storage.from(BUCKET).remove([fileId, ...PHOTO_SIZES.map((size) => photoKey(fileId, size))]);
     }
   }
 
@@ -108,15 +109,23 @@ export class SupabaseStore implements BoardStore {
     );
   }
 
-  async getFile(id: string) {
+  async savePhoto(id: string, size: PhotoSize, data: Uint8Array) {
+    const key = photoKey(id, size);
+    const bucket = this.db.storage.from(BUCKET);
+    this.check(await bucket.upload(key, data, { contentType: "image/webp", upsert: true }));
+    const parent = this.check(await this.db.from("board_files").select("id").eq("id", id).maybeSingle());
+    if (!parent) this.check(await bucket.remove([key]));
+  }
+
+  async getFile(id: string, photoSize?: PhotoSize) {
     const row = this.check(
       await this.db.from("board_files").select("*").eq("id", id).maybeSingle(),
     ) as { id: string; name: string; mime: string; size: number; created_at: string } | null;
     if (!row) return null;
-    const dl = await this.db.storage.from(BUCKET).download(id);
+    const dl = await this.db.storage.from(BUCKET).download(photoSize ? photoKey(id, photoSize) : id);
     if (dl.error || !dl.data) return null;
     return {
-      meta: { id: row.id, name: row.name, mime: row.mime, size: row.size, createdAt: row.created_at },
+      meta: { id: row.id, name: row.name, mime: photoSize ? "image/webp" : row.mime, size: photoSize ? dl.data.size : row.size, createdAt: row.created_at },
       data: new Uint8Array(await dl.data.arrayBuffer()),
     };
   }

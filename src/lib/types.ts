@@ -1,4 +1,4 @@
-export type ItemKind = "note" | "card" | "photo" | "file";
+export type ItemKind = "note" | "card" | "photo" | "file" | "link" | "todo";
 
 export const NOTE_COLORS = ["yellow", "pink", "blue", "green", "white", "orange"] as const;
 export type NoteColor = (typeof NOTE_COLORS)[number];
@@ -22,7 +22,7 @@ export interface Item {
   z: number;
   color: NoteColor;
   pin: PinColor;
-  /** Note text, card title + body, photo caption or file label. */
+  /** Note text, card title + body, photo caption, file label, or a link's address (plus an optional title line). */
   text: string;
   fileId?: string;
   fileName?: string;

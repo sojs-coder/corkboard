@@ -1,4 +1,5 @@
 import type { Board, FileMeta, Item, Link } from "../types";
+import type { PhotoSize } from "../photoSizes";
 
 /**
  * Where the board lives. Swap implementations with BOARD_BACKEND.
@@ -16,5 +17,6 @@ export interface BoardStore {
   putLink(link: Link): Promise<void>;
   deleteLink(id: string): Promise<void>;
   saveFile(meta: FileMeta, data: Uint8Array): Promise<void>;
-  getFile(id: string): Promise<{ meta: FileMeta; data: Uint8Array } | null>;
+  getFile(id: string, photoSize?: PhotoSize): Promise<{ meta: FileMeta; data: Uint8Array } | null>;
+  savePhoto(id: string, size: PhotoSize, data: Uint8Array): Promise<void>;
 }

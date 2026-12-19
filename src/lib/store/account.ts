@@ -1,5 +1,6 @@
 import type { Pool } from "pg";
 import type { Board, FileMeta, Item, Link } from "../types";
+import { photoKey, PHOTO_SIZES, type PhotoSize } from "../photoSizes";
 import type { BoardStore } from "./types";
 
 /**
@@ -70,7 +71,10 @@ export class BoardDbStore implements BoardStore {
         [this.boardId, id],
       );
       const fileId = res.rows[0]?.data.fileId;
-      if (fileId) await client.query("delete from cb_files where board_id = $1 and id = $2", [this.boardId, fileId]);
+      if (fileId) {
+        await client.query("delete from cb_files where board_id = $1 and id = $2", [this.boardId, fileId]);
+        await client.query("delete from cb_files where board_id = $1 and id = any($2)", [this.boardId, PHOTO_SIZES.map((size) => photoKey(fileId, size))]);
+      }
       await client.query("commit");
     } catch (err) {
       await client.query("rollback");
@@ -100,10 +104,20 @@ export class BoardDbStore implements BoardStore {
     );
   }
 
-  async getFile(id: string) {
+  async savePhoto(id: string, size: PhotoSize, data: Uint8Array) {
+    await this.q(
+      `insert into cb_files (board_id, id, name, mime, size, data, created_at)
+       select board_id, $3, name, 'image/webp', $4, $5, created_at
+       from cb_files where board_id = $1 and id = $2 for key share
+       on conflict (board_id, id) do nothing`,
+      [id, photoKey(id, size), data.byteLength, Buffer.from(data)],
+    );
+  }
+
+  async getFile(id: string, photoSize?: PhotoSize) {
     const rows = await this.q<{ id: string; name: string; mime: string; size: string; data: Buffer; created_at: Date }>(
       "select id, name, mime, size, data, created_at from cb_files where board_id = $1 and id = $2",
-      [id],
+      [photoSize ? photoKey(id, photoSize) : id],
     );
     const r = rows[0];
     if (!r) return null;

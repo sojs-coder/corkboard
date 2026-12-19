@@ -1,18 +1,21 @@
 <script lang="ts">
   import type { Item } from "#lib/types";
+  import { PHOTO_SIZES } from "#lib/photoSizes";
   import Rich from "./Rich.svelte";
-  import { splitTitle } from "./text";
+  import { linkParts, splitTitle, todoParts } from "./text";
 
   let {
     item,
     selected,
     stringFrom,
     fileBase,
+    scale,
   }: {
     item: Item;
     selected: boolean;
     stringFrom: boolean;
     fileBase: string;
+    scale: number;
   } = $props();
 
   function extension(name?: string) {
@@ -51,13 +54,46 @@
       </div>
     {/if}
   {:else if item.kind === "photo"}
+    {@const original = `${fileBase}/${item.fileId}`}
+    {@const extent = Math.max(item.w - 20, item.h - 56) * scale}
     <img
-      src="{fileBase}/{item.fileId}"
+      src={original}
+      srcset={[1, 2, 3].map((density) => {
+        const size = PHOTO_SIZES.find((size) => size >= extent * density);
+        return `${size ? `${original}?photo=${size}` : original} ${density}x`;
+      }).join(", ")}
       alt={item.text || item.fileName || "Photo"}
+      loading="lazy"
+      decoding="async"
       draggable={false}
       style:height="{item.h - 56}px"
     />
     <div class="caption">{item.text}</div>
+  {:else if item.kind === "todo"}
+    {@const todo = todoParts(item.text)}
+    {@const done = todo.tasks.filter((t) => t.done).length}
+    <div class="card-title">{todo.title || "To do"}</div>
+    {#if todo.tasks.length}
+      <div class="todo-count">{done}/{todo.tasks.length} done</div>
+      <ul class="todo-list">
+        {#each todo.tasks as task (task.line)}
+          <li class={task.done ? "done" : ""}>
+            <span class="todo-box" data-todo-line={task.line} role="checkbox" aria-checked={task.done} aria-label={task.text}></span>
+            <span class="todo-text">{task.text}</span>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <span class="placeholder">Double-tap to add tasks</span>
+    {/if}
+  {:else if item.kind === "link"}
+    {@const link = linkParts(item.text)}
+    {#if link.url}
+      <div class="link-title">{link.title || link.host}</div>
+      <div class="link-host">↗ {link.host}</div>
+    {:else}
+      <span class="placeholder">Double-tap to add a link</span>
+    {/if}
   {:else if item.kind === "file"}
     <div class="file-ext">{extension(item.fileName)}</div>
     <div class="file-label">{item.text || item.fileName}</div>

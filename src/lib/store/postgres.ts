@@ -1,5 +1,6 @@
 import { Pool } from "pg";
 import type { Board, FileMeta, Item, Link } from "../types";
+import { photoKey, PHOTO_SIZES, type PhotoSize } from "../photoSizes";
 import type { BoardStore } from "./types";
 
 const SCHEMA = `
@@ -100,7 +101,10 @@ export class PostgresStore implements BoardStore {
         [id],
       );
       const fileId = res.rows[0]?.data.fileId;
-      if (fileId) await client.query("delete from board_files where id = $1", [fileId]);
+      if (fileId) {
+        await client.query("delete from board_files where id = $1", [fileId]);
+        await client.query("delete from board_files where id = any($1)", [PHOTO_SIZES.map((size) => photoKey(fileId, size))]);
+      }
       await client.query("commit");
     } catch (err) {
       await client.query("rollback");
@@ -129,7 +133,17 @@ export class PostgresStore implements BoardStore {
     );
   }
 
-  async getFile(id: string) {
+  async savePhoto(id: string, size: PhotoSize, data: Uint8Array) {
+    await this.q(
+      `insert into board_files (id, name, mime, size, data, created_at)
+       select $2, name, 'image/webp', $3, $4, created_at
+       from board_files where id = $1 for key share
+       on conflict (id) do nothing`,
+      [id, photoKey(id, size), data.byteLength, Buffer.from(data)],
+    );
+  }
+
+  async getFile(id: string, photoSize?: PhotoSize) {
     const rows = await this.q<{
       id: string;
       name: string;
@@ -137,7 +151,7 @@ export class PostgresStore implements BoardStore {
       size: string;
       data: Buffer;
       created_at: Date;
-    }>("select * from board_files where id = $1", [id]);
+    }>("select * from board_files where id = $1", [photoSize ? photoKey(id, photoSize) : id]);
     const r = rows[0];
     if (!r) return null;
     return {

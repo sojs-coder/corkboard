@@ -232,6 +232,82 @@ button,
   overflow-wrap: anywhere;
 }
 
+.item-todo {
+  padding: 14px 16px 10px;
+  background: #fffdf4;
+}
+
+.todo-count {
+  font-family: var(--type);
+  font-size: 13px;
+  color: #7a6f63;
+  margin: 2px 0 6px;
+}
+
+.todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.todo-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-family: var(--hand);
+  font-size: 21px;
+  line-height: 26px;
+  color: #2a2320;
+  overflow-wrap: anywhere;
+}
+
+.todo-box {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 4px;
+  border: 2px solid #4a3f36;
+  border-radius: 3px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.todo-list li.done .todo-box {
+  background: #4a3f36;
+  box-shadow: inset 0 0 0 3px #fff;
+}
+
+.todo-list li.done .todo-text {
+  text-decoration: line-through;
+  color: #8a7f74;
+}
+
+.item-link {
+  background: #fdfdfb;
+  padding: 16px 16px 12px;
+  border-left: 6px solid #3d6fb5;
+}
+
+.link-title {
+  font-family: var(--hand);
+  font-size: 23px;
+  line-height: 1.1;
+  color: #1f3f73;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  overflow-wrap: anywhere;
+}
+
+.link-host {
+  font-family: var(--type);
+  font-size: 14px;
+  color: #5b6577;
+  margin-top: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .resize {
   position: absolute;
   right: 0;
@@ -387,6 +463,9 @@ button,
 }
 .ico-photo { background: #fff; border: 3px solid #fff; border-bottom-width: 7px; box-shadow: inset 0 0 0 20px #7aa6c9; }
 .ico-file { background: #e2bf7f; border-top: 5px solid #c99b52; }
+.ico-todo { background: #fffdf4; box-shadow: inset 4px 4px 0 -2px #4a3f36; }
+.ico-paste { background: #fdfdfb; border: 2px dashed #8a7f74; }
+.ico-link { background: #fdfdfb; border-left: 4px solid #3d6fb5; }
 .ico-string {
   border-radius: 0;
   background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 22'><path d='M3 5 Q11 19 19 7' fill='none' stroke='%23e53935' stroke-width='2.2'/><circle cx='3' cy='5' r='3' fill='%23ff6b5e'/><circle cx='19' cy='7' r='3' fill='%23ff6b5e'/></svg>") center / contain no-repeat;

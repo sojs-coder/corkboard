@@ -2,6 +2,7 @@ import { promises as fs } from "fs";
 import path from "path";
 import type { Board, FileMeta, Item, Link } from "../types";
 import { isId } from "../validate";
+import { photoKey, PHOTO_SIZES, type PhotoSize } from "../photoSizes";
 import type { BoardStore } from "./types";
 
 interface Doc {
@@ -110,6 +111,9 @@ export class LocalStore implements BoardStore {
       if (item.fileId && isId(item.fileId)) {
         delete d.files[item.fileId];
         await fs.rm(path.join(this.filesDir, item.fileId), { force: true });
+        for (const size of PHOTO_SIZES) {
+          await fs.rm(path.join(this.filesDir, photoKey(item.fileId, size)), { force: true });
+        }
       }
       await this.save(d);
     });
@@ -143,15 +147,22 @@ export class LocalStore implements BoardStore {
     });
   }
 
-  getFile(id: string) {
+  savePhoto(id: string, size: PhotoSize, data: Uint8Array) {
+    return this.run(async () => {
+      if (!isId(id) || !(await this.load()).files[id]) return;
+      await fs.writeFile(path.join(this.filesDir, photoKey(id, size)), data);
+    });
+  }
+
+  getFile(id: string, photoSize?: PhotoSize) {
     return this.run(async () => {
       if (!isId(id)) return null;
       const d = await this.load();
       const meta = d.files[id];
       if (!meta) return null;
       try {
-        const data = await fs.readFile(path.join(this.filesDir, id));
-        return { meta, data: new Uint8Array(data) };
+        const data = await fs.readFile(path.join(this.filesDir, photoSize ? photoKey(id, photoSize) : id));
+        return { meta: photoSize ? { ...meta, mime: "image/webp", size: data.byteLength } : meta, data: new Uint8Array(data) };
       } catch {
         return null;
       }

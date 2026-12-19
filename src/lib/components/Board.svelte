@@ -14,7 +14,9 @@
   import FilePreview from "./FilePreview.svelte";
   import { pinPoint } from "./geometry";
   import { api, ApiError, newId } from "./api";
-  import { firstUrl } from "./text";
+  import { firstUrl, toggleTodo } from "./text";
+  import { autoLayout } from "./layout";
+  import { MAX_TEXT } from "#lib/validate";
 
   interface View {
     x: number;
@@ -27,7 +29,7 @@
   type Gesture =
     | { t: "none" }
     | { t: "pan"; sx: number; sy: number; v0: View; moved: boolean; target: Target }
-    | { t: "drag"; id: string; sx: number; sy: number; ix: number; iy: number; moved: boolean; target: Target }
+    | { t: "drag"; id: string; sx: number; sy: number; ix: number; iy: number; moved: boolean; target: Target; check?: number }
     | { t: "resize"; id: string; sx: number; sy: number; w0: number; h0: number; moved: boolean }
     | { t: "string"; id: string; sx: number; sy: number }
     | { t: "pinch"; d0: number; mx0: number; my0: number; v0: View };
@@ -100,6 +102,19 @@
     toast = msg;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast = null), 3200);
+  };
+
+  /** Lays the board out as a graph: most-tied items in the middle. Moves everything, so it asks first. */
+  const organize = () => {
+    const list = Object.values(items);
+    if (list.length < 2) return;
+    if (!confirm("Rearrange the whole board, with the most-connected things in the middle?")) return;
+    const pos = autoLayout(list, links);
+    for (const it of list) {
+      const p = pos[it.id];
+      if (p && (p.x !== it.x || p.y !== it.y)) patchItem(it.id, { x: p.x, y: p.y });
+    }
+    fit();
   };
 
   const save = (p: Promise<unknown>) => p.catch(() => say("Couldn't save that change. Check your connection."));
@@ -295,6 +310,10 @@
   const addCard = () =>
     addItem(newItem("card", { w: 250, h: 130, color: "white", pin: "red", rot: tilt() / 2 }), true);
 
+  const addTodo = () =>
+    addItem(newItem("todo", { w: 250, h: 200, color: "white", text: "To do\n", rot: tilt() / 2 }), true);
+  const addWebLink = () => addItem(newItem("link", { w: 240, h: 110, color: "white", rot: tilt() / 2 }), true);
+
   const upload = async (file: File, at?: { x: number; y: number }) => {
     say(`Pinning ${file.name}…`);
     const fd = new FormData();
@@ -408,7 +427,9 @@
         gesture = { t: "resize", id: target.id, sx: p.x, sy: p.y, w0: it.w, h0: it.h, moved: false };
       } else if (target.kind === "item" && !stringMode) {
         const it = items[target.id];
-        gesture = { t: "drag", id: target.id, sx: p.x, sy: p.y, ix: it.x, iy: it.y, moved: false, target };
+        // A tap on a to-do checkbox ticks it; a drag from it still moves the card.
+        const box = node.closest<HTMLElement>("[data-todo-line]")?.dataset.todoLine;
+        gesture = { t: "drag", id: target.id, sx: p.x, sy: p.y, ix: it.x, iy: it.y, moved: false, target, check: box ? Number(box) : undefined };
       } else {
         gesture = { t: "pan", sx: p.x, sy: p.y, v0: view, moved: false, target };
       }
@@ -499,6 +520,11 @@
       return;
     }
     if (g.t === "drag" || g.t === "resize") finishDrag(g);
+    if (g.t === "drag" && !g.moved && g.check !== undefined && e.type === "pointerup") {
+      const it = items[g.id];
+      if (it) patchItem(g.id, { text: toggleTodo(it.text, g.check) });
+      return;
+    }
     if ((g.t === "drag" || g.t === "pan") && !g.moved && e.type === "pointerup") onTap(g.target);
   };
 
@@ -577,6 +603,60 @@
     Array.from(e.dataTransfer?.files ?? []).forEach((f, i) => upload(f, { x: at.x + i * 30, y: at.y + i * 30 }));
   };
 
+  // ---------- paste from the clipboard ----------
+
+  /** A lone web address becomes a link; any other text a note. */
+  const pasteText = (raw: string) => {
+    const text = raw.trim().slice(0, MAX_TEXT);
+    if (!text) return false;
+    if (/^https?:\/\/\S+$/.test(text)) addItem(newItem("link", { w: 240, h: 110, color: "white", rot: tilt() / 2, text }));
+    else addItem(newItem("note", { text }));
+    return true;
+  };
+
+  const pasteFiles = (files: File[]) => {
+    const c = screenCenter();
+    files.forEach((f, i) => upload(f, { x: c.x + i * 30, y: c.y + i * 30 }));
+  };
+
+  /** Ctrl+V / ⌘V anywhere on the board (not while typing in a field). Files win over text. */
+  const onPaste = (e: ClipboardEvent) => {
+    if (editing || previewing) return;
+    const t = e.target instanceof HTMLElement ? e.target : null;
+    if (t?.isContentEditable || t?.closest("input, textarea, select, [role='textbox']")) return;
+    const files = Array.from(e.clipboardData?.files ?? []);
+    const text = e.clipboardData?.getData("text/plain") ?? "";
+    if (!files.length && !text.trim()) return;
+    e.preventDefault();
+    if (files.length) pasteFiles(files);
+    else pasteText(text);
+  };
+
+  /** The Paste button: reads the clipboard directly (the browser may ask permission first). */
+  const pasteButton = async () => {
+    try {
+      const files: File[] = [];
+      let text = "";
+      if (navigator.clipboard.read) {
+        for (const entry of await navigator.clipboard.read()) {
+          const type = entry.types.find((t) => !t.startsWith("text/"));
+          if (type) {
+            const blob = await entry.getType(type);
+            files.push(new File([blob], `pasted.${type.split("/")[1] || "bin"}`, { type }));
+          } else if (entry.types.includes("text/plain")) {
+            text += await (await entry.getType("text/plain")).text();
+          }
+        }
+      } else {
+        text = await navigator.clipboard.readText();
+      }
+      if (files.length) pasteFiles(files);
+      else if (!pasteText(text)) say("Nothing to paste.");
+    } catch {
+      say("Couldn't read the clipboard here. Try Ctrl+V (⌘V on a Mac).");
+    }
+  };
+
   // ---------- render ----------
 
   const sorted = $derived(Object.values(items).sort((a, b) => a.z - b.z));
@@ -618,7 +698,7 @@
   };
 </script>
 
-<svelte:window onkeydown={onKey} />
+<svelte:window onkeydown={onKey} onpaste={onPaste} />
 
 <div bind:this={app} class="app{boardId ? ' has-board' : ''}">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -643,6 +723,7 @@
             item={it}
             selected={it.id === selected}
             stringFrom={(draftString?.from ?? stringMode?.from) === it.id}
+            scale={view.s}
             {fileBase}
           />
         {/each}
@@ -683,6 +764,7 @@
 
   <div class="topbar" hidden={!!stringMode}>
     <button class="chip" onclick={fit} aria-keyshortcuts="0" title="Show everything (0)">Fit</button>
+    <button class="chip" onclick={organize} aria-keyshortcuts="O" title="Arrange as a graph, most-connected in the middle (O)">Organize</button>
     <button class="chip" onclick={() => importInput?.click()} aria-keyshortcuts="I" title="Add notes from a board file (I)">Import</button>
     <button class="chip" onclick={exportBoard} aria-keyshortcuts="E" title="Download the board as a file (E)">Export</button>
     {#if boardId}
@@ -759,6 +841,18 @@
     <button onclick={addCard} aria-keyshortcuts="C" title="New card (C)">
       <i class="ico ico-card"></i>
       Card
+    </button>
+    <button onclick={pasteButton} title="Paste from the clipboard (or press Ctrl+V)">
+      <i class="ico ico-paste"></i>
+      Paste
+    </button>
+    <button onclick={addTodo} aria-keyshortcuts="T" title="New to-do list (T)">
+      <i class="ico ico-todo"></i>
+      To-do
+    </button>
+    <button onclick={addWebLink} aria-keyshortcuts="L" title="New link (L)">
+      <i class="ico ico-link"></i>
+      Link
     </button>
     <button onclick={() => photoInput?.click()} aria-keyshortcuts="P" title="Add photo (P)">
       <i class="ico ico-photo"></i>

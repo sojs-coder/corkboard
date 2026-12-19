@@ -126,7 +126,7 @@ export function createBoardServer(scope: BoardScope): McpServer {
           .min(1, "query must contain at least one non-space character")
           .max(200)
           .describe("Words to look for; leading and trailing spaces are ignored"),
-        kinds: z.array(z.enum(["note", "card", "photo", "file"])).max(4).optional().describe("Only these kinds"),
+        kinds: z.array(z.enum(["note", "card", "photo", "file", "link", "todo"])).max(4).optional().describe("Only these kinds"),
         limit: z.number().int().min(1).max(SEARCH_MAX).default(20).describe(`1-${SEARCH_MAX}, default 20`),
       }),
       annotations: { title: "Search the board", ...READ },

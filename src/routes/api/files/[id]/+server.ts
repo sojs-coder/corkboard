@@ -1,7 +1,7 @@
 import type { RequestHandler } from "./$types";
 import { boardAccess } from "#lib/access";
 import { accountsConfig } from "#lib/accounts/config";
-import { fileResponse } from "#lib/fileResponse";
+import { storedFileResponse } from "#lib/storedFileResponse";
 import { isId } from "#lib/validate";
 
 /**
@@ -17,7 +17,5 @@ export const GET: RequestHandler = async ({ request: req, params, url }) => {
   if (access.denied) return access.denied;
   const { id } = params;
   if (!isId(id)) return Response.json({ error: "Bad id" }, { status: 400 });
-  const file = await access.store.getFile(id);
-  if (!file) return Response.json({ error: "Not found" }, { status: 404 });
-  return fileResponse(file, "private, max-age=31536000, immutable", url.searchParams);
+  return storedFileResponse(access.store, id, "private, max-age=31536000, immutable", url.searchParams);
 };

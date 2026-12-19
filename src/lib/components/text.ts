@@ -12,6 +12,44 @@ export function firstUrl(text: string): string | null {
   return m ? m[0] : null;
 }
 
+const DONE = /^\s*\[[xX]\]\s*/;
+const OPEN = /^\s*(\[ ?\]|[-*])\s*/;
+
+/**
+ * A to-do card: the first line is its title, every other non-blank line a
+ * task. "[x] " in front marks a task done; "[ ] ", "- " or nothing means open.
+ * `line` is the task's line number in the text, for toggling.
+ */
+export function todoParts(text: string): { title: string; tasks: { line: number; text: string; done: boolean }[] } {
+  const lines = text.split("\n");
+  const tasks = lines.slice(1).flatMap((raw, i) => {
+    if (!raw.trim()) return [];
+    const done = DONE.test(raw);
+    return [{ line: i + 1, text: raw.replace(done ? DONE : OPEN, "").trim(), done }];
+  });
+  return { title: lines[0]?.trim() ?? "", tasks };
+}
+
+/** The text with one task line's done mark flipped. Other lines are kept exactly. */
+export function toggleTodo(text: string, line: number): string {
+  const lines = text.split("\n");
+  const raw = lines[line];
+  if (line < 1 || raw === undefined || !raw.trim()) return text;
+  lines[line] = DONE.test(raw) ? raw.replace(DONE, "") : `[x] ${raw.replace(OPEN, "")}`;
+  return lines.join("\n");
+}
+
+/** A link item's parts: its first web address, the rest of the text as its title, and the bare host. */
+export function linkParts(text: string): { url: string | null; title: string; host: string } {
+  const url = firstUrl(text);
+  const title = (url ? text.replace(url, "") : text).replace(/\s+/g, " ").trim();
+  let host = "";
+  try {
+    if (url) host = new URL(url).host.replace(/^www\./, "");
+  } catch {}
+  return { url, title, host };
+}
+
 /** A web address shortened for a small note: host and the start of the path. */
 function shortUrl(url: string) {
   try {

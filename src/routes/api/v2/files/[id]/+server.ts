@@ -1,6 +1,6 @@
 import type { RequestHandler } from "./$types";
 import { accountAccess, boardStoreFor } from "#lib/access";
-import { fileResponse } from "#lib/fileResponse";
+import { storedFileResponse } from "#lib/storedFileResponse";
 import { isId } from "#lib/validate";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -22,7 +22,6 @@ export const GET: RequestHandler = async ({ request: req, params, url }) => {
   const { id } = params;
   if (!isId(id)) return Response.json({ error: "Bad id" }, { status: 400, headers: NO_STORE });
   const found = await boardStoreFor(access.account.id, null);
-  const file = found ? await found.store.getFile(id) : null;
-  if (!file) return Response.json({ error: "Not found" }, { status: 404, headers: NO_STORE });
-  return fileResponse(file, "no-store", url.searchParams);
+  if (!found) return Response.json({ error: "Not found" }, { status: 404, headers: NO_STORE });
+  return storedFileResponse(found.store, id, "no-store", url.searchParams);
 };
