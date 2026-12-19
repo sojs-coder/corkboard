@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { randomBytes } from "node:crypto";
 import { gfetch, GoogleError, type GoogleAccount } from "./auth";
 
 /**
@@ -73,7 +74,21 @@ export const unescapeHtml = (s: string) =>
   });
 
 type Header = { name: string; value: string };
-export type Part = { mimeType?: string; filename?: string; headers?: Header[]; body?: { data?: string; size?: number }; parts?: Part[] };
+export type Part = { mimeType?: string; filename?: string; headers?: Header[]; body?: { data?: string; size?: number; attachmentId?: string }; parts?: Part[] };
+
+export type Attachment = { id: string; name: string; mime: string; size: number };
+
+/** File parts of a message. ponytail: only parts Gmail stored with an attachmentId (it does for every named file part in format=full). */
+export function attachmentsOf(payload: Part): Attachment[] {
+  const out: Attachment[] = [];
+  const walk = (p: Part) => {
+    p.parts?.forEach(walk);
+    if (p.filename && p.body?.attachmentId)
+      out.push({ id: p.body.attachmentId, name: p.filename, mime: p.mimeType || "application/octet-stream", size: p.body.size ?? 0 });
+  };
+  walk(payload);
+  return out;
+}
 
 export const header = (hs: Header[] | undefined, name: string) =>
   hs?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
@@ -100,7 +115,13 @@ export const oneLine = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
 
 const encodeWord = (s: string) => (/^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`);
 
-export type Outgoing = { from: string; to: string; cc?: string; subject: string; body: string; inReplyTo?: string; references?: string };
+/** An outgoing file: data is standard base64. */
+export type OutFile = { name: string; mime: string; data: string };
+export type Outgoing = { from: string; to: string; cc?: string; subject: string; body: string; inReplyTo?: string; references?: string; files?: OutFile[] };
+
+const wrap76 = (b64: string) => (b64.match(/.{1,76}/g) ?? []).join("\r\n");
+/** Quoted parameter value: no quotes, backslashes or line breaks; non-ASCII names use RFC 2047 (what mail clients read). */
+const fileParam = (name: string) => encodeWord(oneLine(name).replace(/["\\]/g, "_").slice(0, 200) || "file");
 
 /** An RFC 2822 message, base64url, ready for messages.send. */
 export function buildRaw(m: Outgoing): string {
@@ -112,11 +133,19 @@ export function buildRaw(m: Outgoing): string {
     ...(m.inReplyTo && oneLine(m.inReplyTo) ? [`In-Reply-To: ${oneLine(m.inReplyTo)}`] : []),
     ...(m.references && oneLine(m.references) ? [`References: ${oneLine(m.references)}`] : []),
     "MIME-Version: 1.0",
-    'Content-Type: text/plain; charset="UTF-8"',
-    "Content-Transfer-Encoding: base64",
-    "",
-    (Buffer.from(m.body.replace(/\r?\n/g, "\r\n"), "utf8").toString("base64").match(/.{1,76}/g) ?? []).join("\r\n"),
   ];
+  const text = ['Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", wrap76(Buffer.from(m.body.replace(/\r?\n/g, "\r\n"), "utf8").toString("base64"))];
+  if (!m.files?.length) lines.push(...text);
+  else {
+    const b = `cb_${randomBytes(12).toString("hex")}`;
+    lines.push(`Content-Type: multipart/mixed; boundary="${b}"`, "", `--${b}`, ...text);
+    for (const f of m.files) {
+      const mime = /^[\w.+-]+\/[\w.+-]+$/.test(f.mime) ? f.mime : "application/octet-stream";
+      lines.push(`--${b}`, `Content-Type: ${mime}; name="${fileParam(f.name)}"`, `Content-Disposition: attachment; filename="${fileParam(f.name)}"`,
+        "Content-Transfer-Encoding: base64", "", wrap76(f.data));
+    }
+    lines.push(`--${b}--`, "");
+  }
   return Buffer.from(lines.join("\r\n"), "utf8").toString("base64url");
 }
 
@@ -208,7 +237,7 @@ export async function inbox(
 
 export type Message = {
   id: string; from: Addr; to: Addr[]; cc: Addr[]; subject: string; date: number;
-  text: string; html: string; messageId: string; references: string; unread: boolean;
+  text: string; html: string; messageId: string; references: string; unread: boolean; attachments: Attachment[];
 };
 
 export async function thread(accountId: string, gid: string, id: string): Promise<{ id: string; messages: Message[] }> {
@@ -228,6 +257,7 @@ export async function thread(accountId: string, gid: string, id: string): Promis
         messageId: header(hs, "Message-ID"),
         references: header(hs, "References"),
         unread: !!m.labelIds?.includes("UNREAD"),
+        attachments: m.payload ? attachmentsOf(m.payload) : [],
       };
     }),
   };
@@ -240,10 +270,24 @@ export async function modifyThread(accountId: string, gid: string, id: string, c
   });
 }
 
+/** Sends through Gmail's upload endpoint, which takes messages up to 35 MB (the plain endpoint stops near 5 MB). */
 export async function send(accountId: string, account: GoogleAccount, m: Omit<Outgoing, "from">, threadId?: string): Promise<{ id: string; threadId: string }> {
-  return gfetch(accountId, account.id, `${API}/messages/send`, {
-    method: "POST", json: { raw: buildRaw({ ...m, from: account.email }), ...(threadId ? { threadId } : {}) },
+  const b = `cb_${randomBytes(12).toString("hex")}`;
+  const raw = Buffer.from(buildRaw({ ...m, from: account.email }), "base64url");
+  const body = Buffer.concat([
+    Buffer.from(`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(threadId ? { threadId } : {})}\r\n--${b}\r\nContent-Type: message/rfc822\r\n\r\n`),
+    raw,
+    Buffer.from(`\r\n--${b}--`),
+  ]);
+  return gfetch(accountId, account.id, "https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart", {
+    method: "POST", headers: { "Content-Type": `multipart/related; boundary=${b}` }, body,
   });
+}
+
+/** One attachment's bytes. */
+export async function attachment(accountId: string, gid: string, messageId: string, attachmentId: string): Promise<Buffer> {
+  const r = await gfetch<{ data: string }>(accountId, gid, `${API}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
+  return Buffer.from(r.data, "base64url");
 }
 
 // ---- people activity ----------------------------------------------------
@@ -343,5 +387,13 @@ if (process.env.GMAIL_SELFTEST) {
   assert.equal(cleanRecipients("a@b.co, junk", true), null);
   assert.equal(cleanRecipients("nope", true), null);
   assert.equal(cleanRecipients("", false), "");
+  const withFile = Buffer.from(buildRaw({ from: "a@b.co", to: "c@d.co", subject: "f", body: "hi",
+    files: [{ name: 'x"\r\nBcc: e@v.il.pdf', mime: "text/html\r\nX: 1", data: Buffer.from("PDF").toString("base64") }] }), "base64url").toString("utf8");
+  assert.match(withFile, /Content-Type: multipart\/mixed; boundary="cb_[0-9a-f]+"/);
+  assert.ok(!/^(Bcc|X):/m.test(withFile), "no injected headers from file names or types");
+  assert.match(withFile, /Content-Type: application\/octet-stream; name="x_ Bcc: e@v.il.pdf"/);
+  assert.ok(withFile.includes(Buffer.from("PDF").toString("base64")));
+  assert.deepEqual(attachmentsOf({ parts: [{ mimeType: "text/plain", body: { data: "x" } }, { filename: "a.pdf", mimeType: "application/pdf", body: { attachmentId: "AT1", size: 9 } }] }),
+    [{ id: "AT1", name: "a.pdf", mime: "application/pdf", size: 9 }]);
   console.log("gmail self-check ok");
 }

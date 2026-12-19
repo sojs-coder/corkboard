@@ -1,6 +1,7 @@
 <script lang="ts">
   import { send } from "../api";
   import PersonChip from "./PersonChip.svelte";
+  import Attach, { type Picked } from "./Attach.svelte";
   import { type Acct, type BoardRef, type Message, fmtAddr, when } from "./types";
 
   let { acct, id, known, boards, onRead, onArchived, onAdded }: {
@@ -15,6 +16,8 @@
   let reply = $state("");
   let sending = $state(false);
   let sent = $state("");
+  let all = $state(false);
+  let files = $state<Picked[]>([]);
 
   const q = $derived(`account=${encodeURIComponent(acct.id)}&id=${encodeURIComponent(id)}`);
 
@@ -43,19 +46,29 @@
 
   const last = $derived(messages?.at(-1));
   // Reply to whoever wrote last, or, if that was you, to whoever you wrote to.
-  const replyTo = $derived(!last ? [] : last.from.email === acct.email ? last.to : [last.from]);
+  // Reply all adds everyone else on the last message (To and Cc), minus you.
+  const me = (a: { email: string }) => a.email.toLowerCase() === acct.email.toLowerCase();
+  const uniq = <T extends { email: string }>(xs: T[]) => xs.filter((a, i) => !me(a) && xs.findIndex((b) => b.email.toLowerCase() === a.email.toLowerCase()) === i);
+  const replyTo = $derived(!last ? [] : uniq(me(last.from) ? last.to : all ? [last.from, ...last.to] : [last.from]));
+  const replyCc = $derived(!last || !all ? [] : uniq(last.cc).filter((a) => !replyTo.some((t) => t.email.toLowerCase() === a.email.toLowerCase())));
+  const canAll = $derived(!!last && uniq([...last.to, ...last.cc]).filter((a) => a.email.toLowerCase() !== last.from.email.toLowerCase()).length > 0);
+  const kb = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  const attUrl = (m: Message, a: Message["attachments"][number]) =>
+    `/api/email/attachment?account=${encodeURIComponent(acct.id)}&msg=${encodeURIComponent(m.id)}&att=${encodeURIComponent(a.id)}&name=${encodeURIComponent(a.name)}`;
 
   async function sendReply() {
-    if (!last || !reply.trim()) return;
+    if (!last || (!reply.trim() && !files.length)) return;
     sending = true;
     err = "";
     try {
       const subject = /^re:/i.test(last.subject) ? last.subject : `Re: ${last.subject}`;
       await send("POST", "/api/email/send", {
-        account: acct.id, to: replyTo.map(fmtAddr).join(", "), subject, body: reply, threadId: id,
+        account: acct.id, to: replyTo.map(fmtAddr).join(", "), cc: replyCc.map(fmtAddr).join(", "), subject, body: reply, threadId: id,
+        files: files.map(({ name, mime, data }) => ({ name, mime, data })),
         inReplyTo: last.messageId, references: `${last.references} ${last.messageId}`.trim(),
       });
       reply = "";
+      files = [];
       sent = "Sent";
       await load();
     } catch (e) {
@@ -102,16 +115,30 @@
           <div class="text">{m.text}</div>
           {#if m.html}<div class="tools"><button class="link" onclick={() => (showHtml[m.id] = true)}>HTML</button></div>{/if}
         {/if}
+        {#if m.attachments?.length}
+          <div class="atts">
+            {#each m.attachments as a (a.id)}
+              <a class="att" href={attUrl(m, a)} download={a.name}>📎 {a.name} <small>{kb(a.size)}</small></a>
+            {/each}
+          </div>
+        {/if}
       </article>
     {/each}
   </div>
   {#if last}
     <form class="reply" onsubmit={(e) => { e.preventDefault(); sendReply(); }}>
-      <div class="lbl">Reply to {replyTo.map((a) => a.email).join(", ")} · from {acct.email}</div>
+      <div class="lbl">
+        {#if canAll}
+          <button type="button" class="seg" class:on={!all} onclick={() => (all = false)}>Reply</button>
+          <button type="button" class="seg" class:on={all} onclick={() => (all = true)}>Reply all</button>
+        {/if}
+        to {replyTo.map((a) => a.email).join(", ")}{#if replyCc.length} · cc {replyCc.map((a) => a.email).join(", ")}{/if} · from {acct.email}
+      </div>
       <textarea rows="4" bind:value={reply} oninput={() => (sent = "")}
         onkeydown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) sendReply(); }}></textarea>
       <div class="row">
-        <button class="btn dark" disabled={sending || !reply.trim()}>{sending ? "Sending" : "Send"}</button>
+        <button class="btn dark" disabled={sending || (!reply.trim() && !files.length)}>{sending ? "Sending" : "Send"}</button>
+        <Attach bind:files />
         {#if sent}<span class="lbl">{sent}</span>{/if}
       </div>
     </form>
@@ -137,5 +164,11 @@
   .reply textarea { width: 100%; resize: vertical; font: 14px var(--ui); border: 1px solid var(--rule); border-radius: 6px; padding: 8px; background: #fff; }
   .row { display: flex; align-items: center; gap: 10px; }
   .err { color: #c4302b; font-size: 13px; padding: 0 18px; }
+  .atts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .att { font: 11px var(--mono); border: 1px solid var(--rule); border-radius: 4px; padding: 3px 7px; color: inherit; text-decoration: none; }
+  .att:hover { border-color: var(--ink); }
+  .att small { color: #888; }
+  .seg { font: 10px var(--mono); text-transform: uppercase; border: 1px solid var(--rule); background: none; border-radius: 4px; padding: 1px 6px; cursor: pointer; color: #888; }
+  .seg.on { border-color: var(--ink); color: var(--ink); }
   .pad { padding: 14px 18px; }
 </style>

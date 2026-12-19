@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
+  import { invalidate } from "$app/navigation";
   import { chainsOf, type Column, type FieldValue, type Task, type TaskStatus } from "#lib/sheets";
   import { FONTS, applyFont, savedFont, type FontKey } from "#lib/fonts";
   import BoardSheet from "./BoardSheet.svelte";
@@ -385,6 +386,7 @@
     setTask({ ...t, status: NEXT[t.status] });
     try {
       setTask((await send("PATCH", `/api/tasks/${encodeURIComponent(t.id)}`, { status: NEXT[t.status] })) as Task);
+      invalidate("app:nav");
     } catch (e) {
       setTask(t);
       say(e instanceof Error ? e.message : "Couldn't save that task.");
@@ -398,6 +400,7 @@
     try {
       const t = (await send("POST", "/api/tasks", { title, boardId, itemId })) as Task;
       boardTasks = [...boardTasks, t];
+      invalidate("app:nav");
     } catch (e) {
       say(e instanceof Error ? e.message : "Couldn't add the task.");
     }

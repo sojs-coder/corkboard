@@ -1,6 +1,7 @@
 <script lang="ts">
   import { send } from "../api";
   import type { Acct } from "./types";
+  import Attach, { type Picked } from "./Attach.svelte";
 
   let { accounts, onClose }: { accounts: Acct[]; onClose: (sent: boolean) => void } = $props();
 
@@ -10,6 +11,7 @@
   let cc = $state("");
   let subject = $state("");
   let body = $state("");
+  let files = $state<Picked[]>([]);
   let sending = $state(false);
   let err = $state("");
 
@@ -17,7 +19,7 @@
     sending = true;
     err = "";
     try {
-      await send("POST", "/api/email/send", { account: from, to, cc, subject, body });
+      await send("POST", "/api/email/send", { account: from, to, cc, subject, body, files: files.map(({ name, mime, data }) => ({ name, mime, data })) });
       onClose(true);
     } catch (e) {
       err = (e as Error).message;
@@ -38,6 +40,7 @@
   <textarea bind:value={body} onkeydown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) go(); }}></textarea>
   <div class="row">
     <button class="btn dark" disabled={sending || !to.trim()}>{sending ? "Sending" : "Send"}</button>
+    <Attach bind:files />
     {#if err}<span class="err">{err}</span>{/if}
   </div>
 </form>
