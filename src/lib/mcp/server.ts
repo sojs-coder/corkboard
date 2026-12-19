@@ -36,6 +36,12 @@ export const INSTRUCTIONS = [
   `When pinning: ${VOICE}`,
 ].join("\n");
 
+const BOARD = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{6,64}$/, "a board id from list_boards")
+  .optional()
+  .describe("Board id from list_boards. Leave out for the default board (your first one)");
+
 const ID = z.string().regex(/^[A-Za-z0-9_-]{6,64}$/, "an item id from search_items or get_item");
 
 function ok(summary: string, data: Record<string, unknown>): CallToolResult {
@@ -59,17 +65,49 @@ async function guarded(fn: () => Promise<CallToolResult>): Promise<CallToolResul
   }
 }
 
+/** The boards one request may reach, decided from its credential before the server exists. */
+export type BoardScope = {
+  /** The board's store, or null if this credential can't open it. No id means the default board. */
+  open(board?: string): Promise<BoardStore | null>;
+  list(): Promise<{ id: string; name: string; role: string; members: number; default: boolean }[]>;
+};
+
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
 /**
  * One fresh server per HTTP request: no sessions, nothing kept between calls.
- * `store` is the only board its tools can reach, chosen by the caller from a
- * verified credential before the server exists.
+ * `scope` holds the only boards its tools can reach, chosen by the caller from
+ * a verified credential before the server exists.
  */
-export function createBoardServer(store: BoardStore): McpServer {
+export function createBoardServer(scope: BoardScope): McpServer {
+  /** Opens the requested board (membership checked by the scope), then runs the tool. */
+  const withBoard = (board: string | undefined, fn: (store: BoardStore) => Promise<CallToolResult>) =>
+    guarded(async () => {
+      const store = await scope.open(board);
+      if (!store) return fail(`No board with id ${board} that this credential can open. Use list_boards.`);
+      return fn(store);
+    });
   const server = new McpServer(
     { name: "corkboard", version: "1.0.0" },
     { instructions: INSTRUCTIONS, capabilities: { tools: { listChanged: false } } },
+  );
+
+  server.registerTool(
+    "list_boards",
+    {
+      title: "List boards",
+      description:
+        "The boards this credential can open: your own and those shared with you, with your role (owner or " +
+        "editor), member count and which one is the default. Pass a board's id as `board` to the other tools. " +
+        DATA_NOTICE,
+      inputSchema: z.object({}),
+      annotations: { title: "List boards", ...READ },
+    },
+    () =>
+      guarded(async () => {
+        const boards = await scope.list();
+        return ok(`${boards.length} boards. ${DATA_NOTICE}`, { boards });
+      }),
   );
 
   server.registerTool(
@@ -81,6 +119,7 @@ export function createBoardServer(store: BoardStore): McpServer {
         "contains every word of the query (case-insensitive). Returns at most `limit` matches with stable ids, " +
         `a short snippet and how many strings each has, plus the total match count. ${DATA_NOTICE}`,
       inputSchema: z.object({
+        board: BOARD,
         query: z
           .string()
           .trim()
@@ -92,8 +131,8 @@ export function createBoardServer(store: BoardStore): McpServer {
       }),
       annotations: { title: "Search the board", ...READ },
     },
-    ({ query, kinds, limit }) =>
-      guarded(async () => {
+    ({ board: boardId, query, kinds, limit }) =>
+      withBoard(boardId, async (store) => {
         const board = await store.getBoard();
         const { total, hits } = search(board, query, { kinds, limit });
         return ok(`${hits.length} of ${total} matching items. ${DATA_NOTICE}`, {
@@ -117,6 +156,7 @@ export function createBoardServer(store: BoardStore): McpServer {
         "tied to it, ordered by string id, with stringsTotal/stringsReturned/stringsTruncated. For photos " +
         `and files, only the file name and type; file contents are never downloaded and links are not opened. ${DATA_NOTICE}`,
       inputSchema: z.object({
+        board: BOARD,
         id: ID,
         max_strings: z
           .number()
@@ -128,8 +168,8 @@ export function createBoardServer(store: BoardStore): McpServer {
       }),
       annotations: { title: "Read one item", ...READ },
     },
-    ({ id, max_strings }) =>
-      guarded(async () => {
+    ({ board: boardId, id, max_strings }) =>
+      withBoard(boardId, async (store) => {
         const board = await store.getBoard();
         const item = describe(board, id, max_strings);
         if (!item) return fail(`No item with id ${id}.`);
@@ -148,6 +188,7 @@ export function createBoardServer(store: BoardStore): McpServer {
         "itemsTruncated says more items lie past the hop or item limit; edgesTruncated (with edgesTotal and " +
         `edgesReturned) says only that some strings between returned items were left out. ${DATA_NOTICE}`,
       inputSchema: z.object({
+        board: BOARD,
         id: ID.describe("Starting item id"),
         max_hops: z.number().int().min(1).max(GRAPH_MAX_HOPS).default(2).describe(`1-${GRAPH_MAX_HOPS}, default 2`),
         max_items: z
@@ -167,8 +208,8 @@ export function createBoardServer(store: BoardStore): McpServer {
       }),
       annotations: { title: "Follow the red string", ...READ },
     },
-    ({ id, max_hops, max_items, max_edges }) =>
-      guarded(async () => {
+    ({ board: boardId, id, max_hops, max_items, max_edges }) =>
+      withBoard(boardId, async (store) => {
         const board = await store.getBoard();
         const graph = neighborhood(board, id, max_hops, max_items, max_edges);
         if (!graph) return fail(`No item with id ${id}.`);
@@ -191,6 +232,7 @@ export function createBoardServer(store: BoardStore): McpServer {
         "piece of paper. Text is stored exactly as given. It is placed beside `near_id` if given, otherwise " +
         `to the right of everything, at the app's default size. ${VOICE} Returns the new item's stable id.`,
       inputSchema: z.object({
+        board: BOARD,
         kind: z.enum(["note", "card"]).describe("note: a sticky note. card: an index card with a title"),
         title: z
           .string()
@@ -219,8 +261,8 @@ export function createBoardServer(store: BoardStore): McpServer {
         openWorldHint: false,
       },
     },
-    ({ kind, title, body, color, near_id }) =>
-      guarded(async () => {
+    ({ board: boardId, kind, title, body, color, near_id }) =>
+      withBoard(boardId, async (store) => {
         const text = composeText(title, body, kind);
         if (typeof text !== "string") return fail(`Not pinned: ${text.error}.`);
         const board = await store.getBoard();
@@ -249,6 +291,7 @@ export function createBoardServer(store: BoardStore): McpServer {
         "connect them. Strings have no direction: if the two are already tied (either way round) the " +
         "existing string is returned with created=false and nothing changes, so a retry is safe.",
       inputSchema: z.object({
+        board: BOARD,
         from_id: ID,
         to_id: ID,
         color: z.enum(STRING_COLORS).optional().describe("Default red"),
@@ -261,8 +304,8 @@ export function createBoardServer(store: BoardStore): McpServer {
         openWorldHint: false,
       },
     },
-    ({ from_id, to_id, color }) =>
-      guarded(async () => {
+    ({ board: boardId, from_id, to_id, color }) =>
+      withBoard(boardId, async (store) => {
         if (from_id === to_id) return fail("Not tied: an item can't be tied to itself.");
         const board = await store.getBoard();
         const missing = [from_id, to_id].filter((id) => !board.items.some((i) => i.id === id));

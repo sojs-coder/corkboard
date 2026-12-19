@@ -78,6 +78,7 @@
   let toast = $state<string | null>(null);
   let ready = $state(false);
 
+  let app: HTMLDivElement;
   let container: HTMLDivElement;
   const pointers = new Map<number, { x: number; y: number }>();
   let gesture: Gesture = { t: "none" };
@@ -535,9 +536,21 @@
   // ---------- keyboard ----------
 
   const onKey = (e: KeyboardEvent) => {
-    if (editing || previewing) return;
-    const tag = (e.target as HTMLElement)?.tagName;
-    if (tag === "INPUT" || tag === "TEXTAREA") return;
+    if (editing || previewing || e.defaultPrevented || e.isComposing) return;
+    const target = e.target instanceof HTMLElement ? e.target : null;
+    if (target?.isContentEditable || target?.closest("input, textarea, select, [role='textbox']")) return;
+
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && /^[a-z0]$/i.test(e.key)) {
+      const key = e.key.toUpperCase();
+      const button = app.querySelector<HTMLButtonElement>(`button[aria-keyshortcuts="${key}"]:not([hidden], [hidden] *)`);
+      if (button) {
+        e.preventDefault();
+        if (!e.repeat && gesture.t === "none") button.click();
+        return;
+      }
+    }
+
+    const tag = target?.tagName;
     if (e.key !== "Escape" && (tag === "BUTTON" || tag === "A")) return;
     if (e.key === "Escape") {
       if (gesture.t === "string") gesture = { t: "none" };
@@ -607,7 +620,7 @@
 
 <svelte:window onkeydown={onKey} />
 
-<div class="app{boardId ? ' has-board' : ''}">
+<div bind:this={app} class="app{boardId ? ' has-board' : ''}">
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
     bind:this={container}
@@ -669,9 +682,9 @@
   {/if}
 
   <div class="topbar" hidden={!!stringMode}>
-    <button class="chip" onclick={fit} title="Show everything">Fit</button>
-    <button class="chip" onclick={() => importInput?.click()} title="Add notes from a board file">Import</button>
-    <button class="chip" onclick={exportBoard} title="Download the board as a file">Export</button>
+    <button class="chip" onclick={fit} aria-keyshortcuts="0" title="Show everything (0)">Fit</button>
+    <button class="chip" onclick={() => importInput?.click()} aria-keyshortcuts="I" title="Add notes from a board file (I)">Import</button>
+    <button class="chip" onclick={exportBoard} aria-keyshortcuts="E" title="Download the board as a file (E)">Export</button>
     {#if boardId}
       {@const shareTitle = role === "owner" ? "Share codes and members" : "Members"}
       <a class="chip" href="/b/{encodeURIComponent(boardId)}/share" title={shareTitle}>Share</a>
@@ -739,23 +752,23 @@
   {/if}
 
   <nav class="toolbar" aria-label="Add to the board">
-    <button onclick={addNote}>
+    <button onclick={addNote} aria-keyshortcuts="N" title="New note (N)">
       <i class="ico ico-note"></i>
       Note
     </button>
-    <button onclick={addCard}>
+    <button onclick={addCard} aria-keyshortcuts="C" title="New card (C)">
       <i class="ico ico-card"></i>
       Card
     </button>
-    <button onclick={() => photoInput?.click()}>
+    <button onclick={() => photoInput?.click()} aria-keyshortcuts="P" title="Add photo (P)">
       <i class="ico ico-photo"></i>
       Photo
     </button>
-    <button onclick={() => fileInput?.click()}>
+    <button onclick={() => fileInput?.click()} aria-keyshortcuts="F" title="Add file (F)">
       <i class="ico ico-file"></i>
       File
     </button>
-    <button class={stringMode ? "on" : ""} onclick={() => (stringMode = stringMode ? null : { from: selected })}>
+    <button class={stringMode ? "on" : ""} onclick={() => (stringMode = stringMode ? null : { from: selected })} aria-keyshortcuts="S" title="String tool (S)">
       <i class="ico ico-string"></i>
       String
     </button>

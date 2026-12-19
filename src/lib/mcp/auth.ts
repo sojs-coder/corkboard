@@ -1,11 +1,11 @@
 import { createHash, timingSafeEqual } from "crypto";
 import { accountsConfig } from "../accounts/config";
-import { accountsReady, pool } from "../accounts/db";
-import { defaultBoard } from "../accounts/boards";
+import { accountsReady } from "../accounts/db";
+import { defaultBoard, listBoards } from "../accounts/boards";
 import { tokenAccount } from "../accounts/service";
+import { boardStoreFor } from "../access";
 import { getStore } from "../store";
-import { BoardDbStore } from "../store/account";
-import type { BoardStore } from "../store/types";
+import type { BoardScope } from "./server";
 
 /**
  * Access to /api/mcp.
@@ -67,10 +67,28 @@ async function slowDown() {
 const bearer = (req: Request) => /^Bearer[ ]+([^\s]+)[ ]*$/i.exec(req.headers.get("authorization") ?? "")?.[1];
 const challenge = () => ({ "WWW-Authenticate": 'Bearer realm="corkboard-mcp"' });
 
-export type Gate = { denied: Response } | { store: BoardStore; clientId: string };
+export type Gate = { denied: Response } | { scope: BoardScope; clientId: string };
+
+/** The one shared board (accounts mode off). Its only id is "shared". */
+const SHARED_ID = "shared";
+const sharedScope: BoardScope = {
+  open: async (board) => (board === undefined || board === SHARED_ID ? getStore() : null),
+  list: async () => [{ id: SHARED_ID, name: "Board", role: "owner", members: 1, default: true }],
+};
+
+/** Every board the credential's account belongs to; membership is checked on each open. */
+function accountScope(accountId: string): BoardScope {
+  return {
+    open: async (board) => (await boardStoreFor(accountId, board ?? null))?.store ?? null,
+    list: async () => {
+      const [boards, def] = await Promise.all([listBoards(accountId), defaultBoard(accountId)]);
+      return boards.map((b) => ({ id: b.id, name: b.name, role: b.role, members: b.members, default: b.id === def }));
+    },
+  };
+}
 
 /**
- * Checks a request before the MCP SDK sees it, and picks the one board the
+ * Checks a request before the MCP SDK sees it, and picks the boards the
  * request may reach. Order: enabled, Origin, then the credential.
  */
 export async function gate(req: Request): Promise<Gate> {
@@ -96,7 +114,7 @@ export async function gate(req: Request): Promise<Gate> {
   if (origin !== null && !allowedOrigins().has(origin)) return { denied: json(403, "Origin not allowed") };
 
   const given = bearer(req);
-  if (given && timingSafeEqual(digest(given), digest(state.key))) return { store: await getStore(), clientId: "mcp-api-key" };
+  if (given && timingSafeEqual(digest(given), digest(state.key))) return { scope: sharedScope, clientId: "mcp-api-key" };
 
   if (req.headers.has("authorization")) await slowDown();
   return { denied: json(401, "Missing or wrong MCP key", challenge()) };
@@ -108,11 +126,7 @@ async function accountGate(req: Request, configured: boolean): Promise<Gate> {
   if (origin !== null && !allowedOrigins().has(origin)) return { denied: json(403, "Origin not allowed") };
   const given = bearer(req);
   const found = given ? await tokenAccount(given) : null;
-  if (found) {
-    const boardId = await defaultBoard(found.accountId);
-    if (!boardId) return { denied: json(409, "This account has no board") };
-    return { store: new BoardDbStore(pool(), boardId), clientId: found.tokenId };
-  }
+  if (found) return { scope: accountScope(found.accountId), clientId: found.tokenId };
   if (req.headers.has("authorization")) await slowDown();
   return { denied: json(401, "Missing, wrong or revoked MCP credential", challenge()) };
 }
