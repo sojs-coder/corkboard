@@ -1,0 +1,94 @@
+<script lang="ts">
+  import type { Snippet } from "svelte";
+  import { page } from "$app/state";
+  import { goto, invalidateAll } from "$app/navigation";
+  import { BOARD_COLORS } from "#lib/sheets";
+  import type { Nav } from "#lib/accounts/sheets";
+  import { send } from "./api";
+
+  // The app frame: sidebar of sheets and boards, page on the right.
+  let { children }: { children: Snippet } = $props();
+  const nav = $derived(page.data.nav as Nav | null);
+  const path = $derived(page.url.pathname);
+  const chain = $derived(page.url.searchParams.get("chain"));
+
+  let naming = $state(false);
+  let newName = $state("");
+
+  const PAGES = [
+    ["/tasks", "Tasks"],
+    ["/sessions", "Sessions"],
+    ["/people", "People"],
+    ["/email", "Email"],
+    ["/calendar", "Calendar"],
+  ] as const;
+  const count = (href: string) => (href === "/tasks" ? nav?.openTasks : href === "/people" ? nav?.people : undefined);
+
+  async function createBoard() {
+    const name = newName.trim();
+    naming = false;
+    newName = "";
+    if (!name) return;
+    const b = (await send("POST", "/api/boards", { name })) as { id: string };
+    const color = BOARD_COLORS[(nav?.boards.length ?? 0) % BOARD_COLORS.length];
+    await send("PATCH", `/api/boards/${encodeURIComponent(b.id)}`, { color }).catch(() => {});
+    await goto(`/b/${encodeURIComponent(b.id)}`);
+    await invalidateAll();
+  }
+
+  async function recolor(id: string, current: string) {
+    const color = BOARD_COLORS[(BOARD_COLORS.indexOf(current) + 1) % BOARD_COLORS.length];
+    await send("PATCH", `/api/boards/${encodeURIComponent(id)}`, { color });
+    await invalidateAll();
+  }
+</script>
+
+<div class="shell">
+  <nav class="side">
+    <a class="brand" href="/tasks"><i></i>corkboard</a>
+    {#each PAGES as [href, label] (href)}
+      <a class="nav" class:on={path === href} {href}>{label}{#if count(href) != null}<small>{count(href)}</small>{/if}</a>
+    {/each}
+    <div class="lbl">Boards</div>
+    {#each nav?.boards ?? [] as b (b.id)}
+      {@const here = path === `/b/${b.id}`}
+      <a class="nav" class:on={here && chain == null} href="/b/{encodeURIComponent(b.id)}">
+        <button class="dot" style:background={b.color} title="Change color" aria-label="Change {b.name}'s color"
+          onclick={(e) => { e.preventDefault(); e.stopPropagation(); recolor(b.id, b.color); }}></button>
+        {b.name}
+      </a>
+      {#each b.chains as c, k (k)}
+        <a class="nav chain" class:on={here && chain === String(k)} href="/b/{encodeURIComponent(b.id)}?chain={k}">⌁ {c.name}<small>{c.size}</small></a>
+      {/each}
+    {/each}
+    {#if naming}
+      <!-- svelte-ignore a11y_autofocus -->
+      <input class="newboard" placeholder="Board name" bind:value={newName} autofocus
+        onkeydown={(e) => { if (e.key === "Enter") createBoard(); if (e.key === "Escape") naming = false; }}
+        onblur={createBoard} />
+    {:else}
+      <button class="nav ghost" onclick={() => (naming = true)}>+ New board</button>
+    {/if}
+    <div class="foot"><a class="nav" class:on={path === "/account"} href="/account">Account</a></div>
+  </nav>
+  <main class="page">{@render children()}</main>
+</div>
+
+<style>
+  .shell { position: fixed; inset: 0; display: grid; grid-template-columns: 220px 1fr; background: var(--panel); color: var(--ink); font-family: "Manrope", system-ui, sans-serif; }
+  .side { border-right: 1px solid var(--rule); padding: 16px 10px; overflow: auto; display: flex; flex-direction: column; gap: 1px; font-size: 14px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; margin: 0 8px 14px; color: inherit; text-decoration: none; }
+  .brand i { width: 10px; height: 10px; border-radius: 50%; background: #c4302b; }
+  .lbl { font: 10px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; color: #888; margin: 18px 8px 6px; }
+  .nav { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; color: inherit; text-decoration: none; background: none; border: 0; font: inherit; text-align: left; cursor: pointer; }
+  .nav:hover { background: #efefeb; }
+  .nav.on { background: var(--ink); color: #fff; }
+  .nav small { margin-left: auto; font: 10px var(--mono); color: #888; }
+  .nav.on small { color: #bbb; }
+  .nav.chain { padding-left: 26px; font-size: 13px; }
+  .nav.ghost { color: #888; font-size: 13px; }
+  .dot { width: 9px; height: 9px; border-radius: 2px; border: 0; padding: 0; flex: none; cursor: pointer; }
+  .newboard { margin: 2px 8px; border: 0; border-bottom: 1px solid var(--ink); background: none; padding: 5px 0; font: inherit; outline: none; }
+  .foot { margin-top: auto; padding-top: 12px; }
+  .page { position: relative; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+</style>

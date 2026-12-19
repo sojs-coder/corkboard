@@ -1387,3 +1387,12 @@ a.chip {
   color: #c0262d;
   font-size: 13px;
 }
+
+/* App shell pages (Tasks, Sessions, People, Email, Calendar, board sheets) */
+.pagehead { display: flex; align-items: center; gap: 14px; padding: 14px 20px; border-bottom: 1px solid var(--ink); flex: none; }
+.pagehead h1 { margin: 0; font-size: 18px; }
+.pagehead .actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.pagebody { flex: 1; overflow: auto; position: relative; }
+.btn { font: 12px var(--mono); border: 1px solid var(--ink); border-radius: 6px; padding: 5px 12px; background: none; color: var(--ink); cursor: pointer; text-decoration: none; }
+.btn.dark { background: var(--ink); color: #fff; }
+.lbl { font: 10px var(--mono); text-transform: uppercase; letter-spacing: 0.04em; color: #888; }

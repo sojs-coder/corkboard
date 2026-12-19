@@ -39,6 +39,8 @@ export interface Item {
   /** The item's text or title. For a contact this is their name. */
   text: string;
   contact?: Contact;
+  /** Custom column values (column id → value), shown on the board's sheet and the pin. */
+  f?: import("./sheets").Fields;
   /** A synced GitHub issue or PR that has since closed. */
   closed?: boolean;
   fileId?: string;

@@ -214,6 +214,71 @@ alter table cb_files alter column data drop not null;
 alter table cb_boards add column if not exists github text[] not null default '{}';
 alter table cb_accounts add column if not exists github_token text;
 alter table cb_accounts add column if not exists github_login text;
+alter table cb_boards add column if not exists color text not null default '#9bc7ff';
+create table if not exists cb_tasks (
+  id text primary key,
+  account_id text not null references cb_accounts(id) on delete cascade,
+  board_id text references cb_boards(id) on delete cascade,
+  item_id text,
+  title text not null,
+  status text not null default 'todo' check (status in ('todo', 'doing', 'done')),
+  due date,
+  hard_due date,
+  people jsonb not null default '[]',
+  src text not null default 'you',
+  fields jsonb not null default '{}',
+  github jsonb,
+  google jsonb,
+  position double precision not null default 0,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists cb_tasks_board on cb_tasks (board_id);
+create index if not exists cb_tasks_account on cb_tasks (account_id);
+create table if not exists cb_columns (
+  id text primary key,
+  scope text not null,
+  account_id text not null references cb_accounts(id) on delete cascade,
+  name text not null,
+  type text not null,
+  options jsonb not null default '[]',
+  position double precision not null default 0,
+  created_at timestamptz not null default now()
+);
+create index if not exists cb_columns_scope on cb_columns (scope);
+create table if not exists cb_people_fields (
+  account_id text not null references cb_accounts(id) on delete cascade,
+  person_key text not null,
+  fields jsonb not null default '{}',
+  primary key (account_id, person_key)
+);
+create table if not exists cb_google_accounts (
+  id text primary key,
+  account_id text not null references cb_accounts(id) on delete cascade,
+  email text not null,
+  refresh_token text not null,
+  scopes text not null default '',
+  created_at timestamptz not null default now(),
+  unique (account_id, email)
+);
+create table if not exists cb_routines (
+  board_id text primary key references cb_boards(id) on delete cascade,
+  repo text not null,
+  fire_url text not null,
+  token text not null
+);
+create table if not exists cb_code_sessions (
+  id text primary key,
+  account_id text not null references cb_accounts(id) on delete cascade,
+  board_id text references cb_boards(id) on delete cascade,
+  task_id text references cb_tasks(id) on delete set null,
+  repo text,
+  issue integer,
+  session_id text not null,
+  url text not null,
+  created_at timestamptz not null default now()
+);
+create index if not exists cb_code_sessions_account on cb_code_sessions (account_id);
 create table if not exists cb_meta (
   board_id text not null references cb_boards(id) on delete cascade,
   key text not null,

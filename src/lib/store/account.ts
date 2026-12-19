@@ -57,10 +57,14 @@ export class BoardDbStore implements BoardStore {
   }
 
   async patchItem(id: string, patch: Partial<Item>) {
+    // Column values (f) merge key by key, so two people editing different cells don't clobber each other; null clears one.
+    const { f, ...rest } = patch;
     const rows = await this.q<{ data: Item }>(
-      `update cb_items set data = data || $3::jsonb, updated_at = now()
+      `update cb_items set data = data || $3::jsonb
+         || case when $4::jsonb is null then '{}'::jsonb else jsonb_build_object('f', jsonb_strip_nulls(coalesce(data->'f', '{}') || $4::jsonb)) end,
+         updated_at = now()
        where board_id = $1 and id = $2 returning data`,
-      [id, JSON.stringify({ ...patch, updatedAt: new Date().toISOString() })],
+      [id, JSON.stringify({ ...rest, updatedAt: new Date().toISOString() }), f ? JSON.stringify(f) : null],
     );
     return rows[0]?.data ?? null;
   }

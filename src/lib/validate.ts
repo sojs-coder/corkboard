@@ -1,3 +1,4 @@
+import { cleanFields } from "./sheets";
 import { type Contact, type Item, type ItemKind, type Link, MAX_CONTACT_FIELDS, NOTE_COLORS, PIN_COLORS, STRING_COLORS } from "./types";
 
 const ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
@@ -55,6 +56,7 @@ export function cleanPatch(input: unknown): Partial<Item> {
   const pin = oneOf(o.pin, PIN_COLORS); if (pin) out.pin = pin;
   const text = str(o.text, MAX_TEXT); if (text !== undefined) out.text = text;
   const contact = cleanContact(o.contact); if (contact) out.contact = contact;
+  const f = cleanFields(o.f); if (f) out.f = f;
   return out;
 }
 
@@ -88,6 +90,7 @@ export function cleanNewItem(input: unknown): Item | null {
     item.mime = str(o.mime, 200) ?? "application/octet-stream";
   }
   if (kind === "contact" && p.contact) item.contact = p.contact;
+  if (p.f) item.f = p.f;
   return item;
 }
 

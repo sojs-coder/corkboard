@@ -2,6 +2,7 @@ import type { RequestHandler } from "./$types";
 import { accountAccess } from "#lib/access";
 import { boardRole, cleanBoardName, deleteBoard, leaveBoard, listBoards, renameBoard } from "#lib/accounts/boards";
 import { cleanTargets, setBoardTargets } from "#lib/accounts/github";
+import { setBoardColor } from "#lib/accounts/sheets";
 import { isId } from "#lib/validate";
 
 const NO_STORE = { "Cache-Control": "no-store" };
@@ -16,8 +17,15 @@ export const PATCH: RequestHandler = async ({ request: req, params }) => {
   if (!isId(id)) return notFound();
   const role = await boardRole(me, id);
   if (!role) return notFound();
+  const body = (await req.json().catch(() => null)) as { name?: unknown; github?: unknown; color?: unknown } | null;
+  // Any member may recolor the board in the sidebar; everything else is the owner's.
+  if (typeof body?.color === "string" && !(await setBoardColor(me, id, body.color)))
+    return Response.json({ error: "Pick a color like #ff825c." }, { status: 400, headers: NO_STORE });
+  if (body?.name === undefined && body?.github === undefined) {
+    const b = (await listBoards(me)).find((x) => x.id === id);
+    return b ? Response.json(b, { headers: NO_STORE }) : notFound();
+  }
   if (role !== "owner") return Response.json({ error: "Only the board's owner can change it." }, { status: 403, headers: NO_STORE });
-  const body = (await req.json().catch(() => null)) as { name?: unknown; github?: unknown } | null;
   if (body?.github !== undefined) {
     const targets = cleanTargets(body.github);
     if (!targets)
