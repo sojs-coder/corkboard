@@ -1,12 +1,11 @@
-import { guardWrite } from "@/lib/auth";
-import { getStore } from "@/lib/store";
+import { boardAccess } from "@/lib/access";
 import { cleanNewItem } from "@/lib/validate";
 
 export async function POST(req: Request) {
-  const denied = await guardWrite(req);
-  if (denied) return denied;
+  const access = await boardAccess(req, "write");
+  if (access.denied) return access.denied;
   const item = cleanNewItem(await req.json().catch(() => null));
   if (!item) return Response.json({ error: "Invalid item" }, { status: 400 });
-  await (await getStore()).putItem(item);
+  await access.store.putItem(item);
   return Response.json(item, { status: 201 });
 }

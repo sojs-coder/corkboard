@@ -1,9 +1,17 @@
 import { cookies } from "next/headers";
+import { ACCOUNT_COOKIE, accountCookieOptions, CLEAR_CACHE, strictSameOrigin, unavailable } from "@/lib/access";
+import { accountsConfig } from "@/lib/accounts/config";
+import { normalizeEmail } from "@/lib/accounts/core.mjs";
+import { accountsReady } from "@/lib/accounts/db";
+import { checkLogin, createSession } from "@/lib/accounts/service";
 import { authMode, checkPassword, makeSession, sameOrigin, sessionCookie } from "@/lib/auth";
+import { allowed, clear, clientIp, hit, tooMany } from "@/lib/ratelimit";
 
 let lastFail = 0;
+const WINDOW = 15 * 60 * 1000;
 
 export async function POST(req: Request) {
+  if (accountsConfig().mode !== "off") return accountLogin(req);
   if (!sameOrigin(req)) return Response.json({ error: "Bad origin" }, { status: 403 });
   if (authMode() !== "password") {
     return Response.json({ error: "No password is set on this server" }, { status: 400 });
@@ -20,4 +28,25 @@ export async function POST(req: Request) {
   const jar = await cookies();
   jar.set(sessionCookie.name, makeSession(), sessionCookie.options);
   return Response.json({ ok: true });
+}
+
+/** Email and password. Failures are counted per address and per client. */
+async function accountLogin(req: Request) {
+  if (accountsConfig().mode !== "on" || !(await accountsReady())) return unavailable();
+  if (!strictSameOrigin(req)) return Response.json({ error: "Bad origin" }, { status: 403 });
+  const body = (await req.json().catch(() => null)) as { email?: unknown; password?: unknown } | null;
+  const email = normalizeEmail(body?.email) ?? "invalid";
+  const keys = [`login-email:${email}`, `login-ip:${clientIp(req)}`];
+  if (!allowed(keys[0], 10) || !allowed(keys[1], 50)) return tooMany();
+  const account = await checkLogin(body?.email, body?.password);
+  if (!account) {
+    for (const k of keys) hit(k, WINDOW);
+    return Response.json({ error: "Wrong email or password" }, { status: 401 });
+  }
+  clear(keys[0]);
+  const jar = await cookies();
+  jar.set(ACCOUNT_COOKIE, await createSession(account.id), accountCookieOptions);
+  // A password-era cookie is never honored here; drop it.
+  jar.delete(sessionCookie.name);
+  return Response.json({ ok: true }, { headers: CLEAR_CACHE });
 }

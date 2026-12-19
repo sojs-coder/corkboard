@@ -1,5 +1,6 @@
 "use client";
 
+import NextLink from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Board as BoardData,
@@ -36,7 +37,18 @@ const TAP_SLOP = 6;
 const clampS = (s: number) => Math.min(MAX_S, Math.max(MIN_S, s));
 const tilt = () => Math.round((Math.random() * 6 - 3) * 10) / 10;
 
-export default function Board({ initial, canSignOut }: { initial: BoardData; canSignOut: boolean }) {
+export default function Board({
+  initial,
+  canSignOut,
+  accountLink = false,
+  fileBase = "/api/files",
+}: {
+  initial: BoardData;
+  canSignOut: boolean;
+  accountLink?: boolean;
+  /** Where uploads are downloaded from: /api/files, or /api/v2/files in accounts mode. */
+  fileBase?: string;
+}) {
   const [items, setItems] = useState<Record<string, Item>>(() =>
     Object.fromEntries(initial.items.map((i) => [i.id, i])),
   );
@@ -604,6 +616,7 @@ export default function Board({ initial, canSignOut }: { initial: BoardData; can
                 item={it}
                 selected={it.id === selected}
                 stringFrom={stringMode?.from === it.id}
+                fileBase={fileBase}
               />
             ))}
           </div>
@@ -628,6 +641,11 @@ export default function Board({ initial, canSignOut }: { initial: BoardData; can
         <button className="chip" onClick={exportBoard} title="Download the board as a file">
           Export
         </button>
+        {accountLink && (
+          <NextLink className="chip" href="/account" title="MCP credentials and invites">
+            Account
+          </NextLink>
+        )}
         {canSignOut && (
           <button className="chip" onClick={signOut}>
             Sign out
@@ -674,7 +692,7 @@ export default function Board({ initial, canSignOut }: { initial: BoardData; can
                 </a>
               )}
               {sel.fileId && (
-                <a className="button" href={`/api/files/${sel.fileId}`} target="_blank" rel="noreferrer">
+                <a className="button" href={`${fileBase}/${sel.fileId}`} target="_blank" rel="noreferrer">
                   Open
                 </a>
               )}

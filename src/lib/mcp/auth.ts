@@ -1,9 +1,21 @@
 import { createHash, timingSafeEqual } from "crypto";
+import { accountsConfig } from "../accounts/config";
+import { accountsReady, pool } from "../accounts/db";
+import { tokenAccount } from "../accounts/service";
+import { getStore } from "../store";
+import { AccountStore } from "../store/account";
+import type { BoardStore } from "../store/types";
 
 /**
- * Access to /api/mcp. It has its own key, MCP_API_KEY, and nothing else
+ * Access to /api/mcp.
+ *
+ * Accounts mode off: it has its own key, MCP_API_KEY, and nothing else
  * opens it: no browser session, no AUTH_PASSWORD, no API_KEY. Without a
  * usable key the endpoint answers 404 to everything, in development too.
+ *
+ * Accounts mode on: only a per-account credential (cbm_…) opens it, looked
+ * up by its hash; it opens that account's board and nothing else.
+ * MCP_API_KEY, API_KEY, AUTH_PASSWORD and browser sessions never do.
  */
 
 export const MIN_KEY_LENGTH = 32;
@@ -42,11 +54,26 @@ const json = (status: number, error: string, extra?: HeadersInit) =>
     { status, headers: { "Cache-Control": "no-store", ...extra } },
   );
 
+async function slowDown() {
+  // Slow down guessing: at most one failed key per second.
+  const wait = lastBadKey + 1000 - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  lastBadKey = Date.now();
+}
+
+const bearer = (req: Request) => /^Bearer[ ]+([^\s]+)[ ]*$/i.exec(req.headers.get("authorization") ?? "")?.[1];
+const challenge = () => ({ "WWW-Authenticate": 'Bearer realm="corkboard-mcp"' });
+
+export type Gate = { denied: Response } | { store: BoardStore; clientId: string };
+
 /**
- * Checks a request before the MCP SDK sees it. Returns a response to send
- * back, or null to go on. Order: enabled, Origin, then the bearer key.
+ * Checks a request before the MCP SDK sees it, and picks the one board the
+ * request may reach. Order: enabled, Origin, then the credential.
  */
-export async function gate(req: Request): Promise<Response | null> {
+export async function gate(req: Request): Promise<Gate> {
+  const cfg = accountsConfig();
+  if (cfg.mode !== "off") return accountGate(req, cfg.mode === "on");
+
   const state = mcpKey();
   if (!state.ok) {
     if (!warned && state.reason !== "unset") {
@@ -58,22 +85,27 @@ export async function gate(req: Request): Promise<Response | null> {
           : "MCP is off: MCP_API_KEY must differ from AUTH_PASSWORD and API_KEY.",
       );
     }
-    return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+    return { denied: new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } }) };
   }
 
   // DNS rebinding and cross-site pages: a browser always sends Origin.
   const origin = req.headers.get("origin");
-  if (origin !== null && !allowedOrigins().has(origin)) return json(403, "Origin not allowed");
+  if (origin !== null && !allowedOrigins().has(origin)) return { denied: json(403, "Origin not allowed") };
 
-  const header = req.headers.get("authorization") ?? "";
-  const m = /^Bearer[ ]+([^\s]+)[ ]*$/i.exec(header);
-  if (m && timingSafeEqual(digest(m[1]), digest(state.key))) return null;
+  const given = bearer(req);
+  if (given && timingSafeEqual(digest(given), digest(state.key))) return { store: await getStore(), clientId: "mcp-api-key" };
 
-  if (header) {
-    // Slow down guessing: at most one failed key per second.
-    const wait = lastBadKey + 1000 - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    lastBadKey = Date.now();
-  }
-  return json(401, "Missing or wrong MCP key", { "WWW-Authenticate": 'Bearer realm="corkboard-mcp"' });
+  if (req.headers.has("authorization")) await slowDown();
+  return { denied: json(401, "Missing or wrong MCP key", challenge()) };
+}
+
+async function accountGate(req: Request, configured: boolean): Promise<Gate> {
+  if (!configured || !(await accountsReady())) return { denied: json(503, "Accounts aren't ready on this server yet") };
+  const origin = req.headers.get("origin");
+  if (origin !== null && !allowedOrigins().has(origin)) return { denied: json(403, "Origin not allowed") };
+  const given = bearer(req);
+  const found = given ? await tokenAccount(given) : null;
+  if (found) return { store: new AccountStore(pool(), found.accountId), clientId: found.tokenId };
+  if (req.headers.has("authorization")) await slowDown();
+  return { denied: json(401, "Missing, wrong or revoked MCP credential", challenge()) };
 }

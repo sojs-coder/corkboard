@@ -11,10 +11,12 @@ function ItemView({
   item,
   selected,
   stringFrom,
+  fileBase,
 }: {
   item: Item;
   selected: boolean;
   stringFrom: boolean;
+  fileBase: string;
 }) {
   const cls = [
     "item",
@@ -42,7 +44,7 @@ function ItemView({
       <>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img
-          src={`/api/files/${item.fileId}`}
+          src={`${fileBase}/${item.fileId}`}
           alt={item.text || item.fileName || "Photo"}
           draggable={false}
           style={{ height: item.h - 56 }}

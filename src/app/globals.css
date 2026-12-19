@@ -643,3 +643,98 @@ button,
   text-underline-offset: 2px;
   color: #1d3f7a;
 }
+
+/* Account page (accounts mode) */
+.account {
+  position: fixed;
+  inset: 0;
+  overflow-y: auto;
+  background-color: #b27d4a;
+  padding: 24px 16px 64px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+
+.account-card {
+  width: min(640px, 100%);
+  background: #fffdf6;
+  color: #2b2016;
+  padding: 24px;
+  border-radius: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  font-family: system-ui, sans-serif;
+}
+
+.account-card h1 {
+  margin: 0 0 4px;
+  font-family: "Special Elite", monospace;
+}
+
+.account-card h2 {
+  margin: 28px 0 6px;
+  font-size: 1.1rem;
+}
+
+.account-muted {
+  color: #6b5a48;
+  font-size: 0.9rem;
+}
+
+.account-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.account-card input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px;
+  font: inherit;
+  border: 1px solid #b9a88f;
+  border-radius: 3px;
+}
+
+.account-card button {
+  padding: 8px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+
+.account-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0 0;
+}
+
+.account-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid #e6dccb;
+}
+
+.account-list li.revoked {
+  opacity: 0.55;
+}
+
+.account-secret {
+  margin: 16px 0;
+  padding: 12px;
+  background: #fff3b0;
+  border: 1px solid #d8c25a;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-secret p {
+  margin: 0;
+}
+
+a.chip {
+  text-decoration: none;
+}

@@ -35,6 +35,8 @@ Copy `.env.example` to `.env.local` and fill in what you need.
 | `MAX_UPLOAD_MB` | Largest upload. Default 25. |
 | `MCP_API_KEY` | Turns on the MCP endpoint (see below). 32+ characters, its own key. |
 | `MCP_ALLOWED_ORIGINS` | Browser origins allowed to call MCP, comma-separated. Default none. |
+| `ACCOUNTS_MODE` | `on` turns on invite-only accounts (see below). Unset or `off`: everything above works as before. |
+| `OWNER_EMAIL` | Accounts mode only: the owner's sign-in email, read by the cutover command and reserved from sign-up. Server-side only; never in the repo. |
 
 ## Deploying on Railway
 
@@ -153,10 +155,23 @@ npm run build
 npm run test:mcp
 ```
 
+Accounts mode is tested against a real, disposable PostgreSQL server (each
+run creates and drops its own databases there; never point it at a real
+one):
+
+```bash
+TEST_PG_ADMIN_URL=postgres://postgres@127.0.0.1:5432/postgres npm run test:accounts
+```
+
+`test/accounts-browser.mjs` checks download caching across the cutover in
+a real Chromium. It needs Playwright, which isn't a dependency of this repo,
+so run it where Playwright is installed.
+
 ## Privacy
 
 - Every page and API route checks the session or API key (`/api/mcp` only
-  its own MCP key); files are served only to an authorized request, never
+  its own MCP key; in accounts mode, only account sessions and account
+  credentials); files are served only to an authorized request, never
   from a public URL.
 - Session cookies are HTTP-only, signed, and last 30 days. Changing
   `AUTH_SECRET` signs everyone out.
@@ -166,6 +181,65 @@ npm run test:mcp
   instead of opening.
 - Failed passwords and keys are slowed to one try per second.
 - Search engines are told not to index the site.
+
+## Accounts (invite-only)
+
+With `ACCOUNTS_MODE=on`, each person has an account with their own private
+board, and each account can make several named MCP credentials. It is off
+unless set, and runs only on the Postgres backend; on any other backend, with
+any other value, or before the cutover below has completed, every board
+route answers 503 instead of falling back to the shared board.
+
+- **Sign-up is by invite only.** The owner makes invite links on the Account
+  page. A link works once, expires (3 days from the page, 1 hour to 14 days
+  through the API), and carries its secret after `#`, so it never reaches
+  server logs. Invites are stored hashed and claimed in one transaction.
+  The owner's email can't be claimed, in any letter case. A new account
+  starts with an empty board (`SEED_JSON` isn't used in accounts mode).
+- **Sign-in** is email and password (scrypt, per-password salt). Sessions
+  are random tokens in an HTTP-only cookie (`cb_acct`, versioned `v2.`),
+  stored hashed, revocable: Sign out ends that session on the server, Sign
+  out everywhere ends all of them.
+- **One account never reaches another's data.** The account comes only from
+  the session or credential, looked up by hash on the server; every query is
+  scoped to it, and account id is part of every key, so known or colliding
+  item, string and file ids lead nowhere.
+- **What no longer opens anything:** the legacy `cb_session` cookie,
+  `AUTH_PASSWORD` by itself, `API_KEY` and `MCP_API_KEY`. REST routes take
+  only an account session (any `Authorization` header is refused); `/api/mcp`
+  takes only an account credential.
+- **Writes** need this site's `Origin` header. Failed sign-ins are limited
+  per email and per client, sign-ups per client. Passwords are at most 200
+  characters.
+- **Downloads** come from `/api/v2/files/:id`, sent with
+  `Cache-Control: no-store` (errors too), so a browser shared by two people
+  never keeps one account's files. The shared board's `/api/files/:id`
+  (cached by browsers for a year) answers 404 in accounts mode. Sign-in,
+  sign-up and sign-out ask the browser to clear this site's cache
+  (`Clear-Site-Data: "cache"`); see the cutover docs for browsers that
+  viewed the board before the cutover.
+
+Turning it on for an existing board is a one-time cutover that copies the
+board to the owner's account: see [docs/accounts-cutover.md](docs/accounts-cutover.md).
+Nothing runs it automatically.
+
+| Route (accounts mode) | |
+| --- | --- |
+| `POST /api/login` | `{ email, password }`. |
+| `POST /api/logout` | Ends this session; `{ "everywhere": true }` ends all. |
+| `POST /api/signup` | `{ invite, email, password }`. Password 10+ characters. |
+| `GET /api/account` | Email, credentials (never their secrets), and the owner's invites. |
+| `GET /api/v2/files/:id` | Download one of this account's uploads (never cached). Replaces `GET /api/files/:id`, which is refused in accounts mode. |
+| `POST /api/account/tokens`, `DELETE /api/account/tokens/:id` | Make (`{ name }`; the secret is in this one response) or revoke an MCP credential. Up to 20 live. |
+| `POST /api/account/invites`, `DELETE /api/account/invites/:id` | Owner only: make (`{ hours }`) or withdraw an invite. |
+
+**MCP in accounts mode.** Make a credential on the Account page, copy it
+(it's shown once), and connect a client exactly as in the MCP section,
+with `Authorization: Bearer <credential>`. The same tools and note-writing
+rules apply, on that account's board only. There is no OAuth, so clients
+that can only add remote servers through OAuth, or can't send a custom
+`Authorization` header, can't connect. Revoking a credential stops it on
+the next request; signing out doesn't revoke credentials.
 
 ## Using it
 
