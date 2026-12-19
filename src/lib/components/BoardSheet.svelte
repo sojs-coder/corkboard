@@ -88,8 +88,9 @@
   <tbody>
     {#each rows as it (it.id)}
       {@const its = tasks.filter((t) => t.itemId === it.id)}
-      <tr class="sh-row" class:sh-sel={selected === it.id}
+      <tr class="sh-row" class:sh-sel={selected === it.id} data-row={it.id}
         onclick={(e) => !isControl(e) && onselect(it.id)}
+        onfocusin={() => selected !== it.id && onselect(it.id)}
         ondblclick={(e) => !isControl(e) && onopen(it.id)}>
         <td class="sh-kind">{it.kind}</td>
         <td>

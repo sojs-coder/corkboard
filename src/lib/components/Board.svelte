@@ -207,6 +207,9 @@
     const el = container;
     if (!it || !el?.clientWidth) return;
     const s = Math.max(view.s, 0.5);
+    // Already fully on screen at a readable zoom: leave the view alone.
+    const left = view.x + it.x * view.s, top = view.y + it.y * view.s;
+    if (view.s >= 0.5 && left >= 0 && top >= 0 && left + it.w * view.s <= el.clientWidth && top + it.h * view.s <= el.clientHeight - 90) return;
     updateView({ x: el.clientWidth / 2 - (it.x + it.w / 2) * s, y: (el.clientHeight - 90) / 2 - (it.y + it.h / 2) * s, s });
   };
 
@@ -453,6 +456,18 @@
     return s ?? { card, name: first.trim() || "Untitled card", description: rest.join("\n").trim(), ids: [card] };
   });
   const chainIds = $derived(section ? new Set(section.ids) : null);
+  // With no section open, selecting something highlights the section(s) it belongs to.
+  const selSections = $derived.by(() => {
+    if (section || !selected || !items[selected]) return null;
+    const ids = new Set<string>();
+    for (const s of sectionsOf(Object.values(items), links)) if (s.ids.includes(selected)) s.ids.forEach((id) => ids.add(id));
+    return ids.size ? ids : null;
+  });
+  // Selecting a pin brings its sheet row into view (split and sheet layouts).
+  $effect(() => {
+    const id = selected;
+    if (id && layout !== "board") document.querySelector(`tr[data-row="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+  });
   const chainName = $derived(section?.name ?? "");
   // In a section, its card comes first.
   const rows = $derived(Object.values(items).filter((i) => !chainIds || chainIds.has(i.id)).sort((a, b) => (a.id === card ? -1 : b.id === card ? 1 : 0)));
@@ -1093,7 +1108,7 @@
             stringFrom={(visibleDraft?.from ?? stringMode?.from) === it.id}
             scale={view.s}
             {fileBase}
-            dim={!!chainIds && !chainIds.has(it.id)}
+            dim={(!!chainIds && !chainIds.has(it.id)) || (!!selSections && !selSections.has(it.id))}
             tasks={tasksByItem.get(it.id)}
             tags={boardId ? tagsFor(it) : []}
             onOpenContact={() => (editing = it.id)}

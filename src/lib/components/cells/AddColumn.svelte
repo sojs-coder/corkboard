@@ -54,7 +54,7 @@
         </div>
       </div>
     {/each}
-    <div class="hint">{TYPES[type].hint}</div>
+    <div class="typehint">{TYPES[type].hint}</div>
     {#if type === "select" || type === "multi"}
       <input bind:value={opts} placeholder="Choices, comma separated" onkeydown={(e) => e.key === "Enter" && create()} />
     {/if}
@@ -76,7 +76,7 @@
   .tb:hover { border-color: #999; }
   .tb.on { background: var(--ink); border-color: var(--ink); color: #fff; }
   .tb.on b { color: #fff; }
-  .hint { font-size: 12px; color: #888; }
+  .typehint { font-size: 12px; color: #888; }
   .err { font-size: 12px; color: #c4302b; }
   .row { display: flex; gap: 12px; justify-content: flex-end; align-items: center; }
   .go { background: var(--ink); color: #fff; border: 0; padding: 5px 12px; border-radius: 5px; font: 12px var(--mono); cursor: pointer; }
