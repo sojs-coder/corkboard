@@ -12,8 +12,8 @@ export const load: PageServerLoad = async () => {
     if (accountsConfig().mode !== "on" || !(await accountsReady())) return { mode: "unavailable" as const };
     const account = await currentAccount();
     if (!account) redirect(307, "/login");
-    // The app opens on Tasks; boards are in the sidebar.
-    redirect(307, "/tasks");
+    // The app opens on Today; boards are in the sidebar.
+    redirect(307, "/today");
   }
   if (!(await isSignedIn())) redirect(307, "/login");
   const board = await (await getStore()).getBoard();

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { page } from "$app/state";
-  import { goto, invalidateAll } from "$app/navigation";
+  import { afterNavigate, goto, invalidateAll } from "$app/navigation";
   import { BOARD_COLORS } from "#lib/sheets";
   import type { Nav } from "#lib/accounts/sheets";
   import { send } from "./api";
@@ -15,7 +15,12 @@
   let naming = $state(false);
   let newName = $state("");
 
+  // Phones: the sidebar is a drawer behind the menu button; any navigation closes it.
+  let drawer = $state(false);
+  afterNavigate(() => (drawer = false));
+
   const PAGES = [
+    ["/today", "Today"],
     ["/tasks", "Tasks"],
     ["/sessions", "Sessions"],
     ["/people", "People"],
@@ -43,8 +48,15 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => { if (e.key === "Escape" && drawer) drawer = false; }} />
+
 <div class="shell">
-  <nav class="side">
+  <header class="mbar">
+    <button class="burger" aria-label="Menu" aria-controls="side" aria-expanded={drawer} onclick={() => (drawer = !drawer)}><i></i><i></i><i></i></button>
+    <a class="brand" href="/tasks"><i></i>corkboard</a>
+  </header>
+  {#if drawer}<button class="scrim" aria-label="Close menu" onclick={() => (drawer = false)}></button>{/if}
+  <nav class="side" id="side" class:open={drawer}>
     <a class="brand" href="/tasks"><i></i>corkboard</a>
     {#each PAGES as [href, label] (href)}
       <a class="nav" class:on={path === href} {href}>{label}{#if count(href) != null}<small>{count(href)}</small>{/if}</a>
@@ -91,4 +103,24 @@
   .newboard { margin: 2px 8px; border: 0; border-bottom: 1px solid var(--ink); background: none; padding: 5px 0; font: inherit; outline: none; }
   .foot { margin-top: auto; padding-top: 12px; }
   .page { position: relative; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+  .mbar, .scrim { display: none; }
+
+  @media (max-width: 720px) {
+    .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+    .mbar { display: flex; align-items: center; gap: 4px; padding: 0 8px; padding-top: env(safe-area-inset-top); border-bottom: 1px solid var(--rule); }
+    .mbar .brand { margin: 0; }
+    .burger { width: 44px; height: 44px; display: grid; place-content: center; gap: 4px; background: none; border: 0; padding: 0; cursor: pointer; }
+    .burger i { display: block; width: 18px; height: 2px; background: var(--ink); }
+    .scrim { display: block; position: fixed; inset: 0; z-index: 60; background: #0004; border: 0; padding: 0; }
+    .side { position: fixed; top: 0; bottom: 0; left: 0; z-index: 61; width: min(280px, 85vw); background: var(--panel); border-right: 1px solid var(--ink);
+      padding-top: calc(16px + env(safe-area-inset-top)); padding-bottom: calc(16px + env(safe-area-inset-bottom));
+      transform: translateX(-100%); visibility: hidden; transition: transform 0.2s ease, visibility 0s 0.2s; }
+    .side.open { transform: none; visibility: visible; transition: transform 0.2s ease; box-shadow: 0 0 40px #0003; }
+    .nav { min-height: 40px; font-size: 15px; }
+    .nav.chain { font-size: 14px; }
+    .dot { width: 16px; height: 16px; border-radius: 4px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .side, .side.open { transition: none; }
+  }
 </style>

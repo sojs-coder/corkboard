@@ -17,7 +17,11 @@ export type CalEvent = {
   location?: string;
   description?: string;
   link?: string;
-  meet?: string;
+  /** Video call link: Meet, the conference entry point, or a Zoom/Meet/Teams URL in the location or notes. https only. */
+  joinUrl?: string;
+  /** Names of every calendar this event was found on, after merging duplicates. */
+  calendars?: string[];
+  iCalUID?: string;
   organizer?: string;
   attendees: Attendee[];
   status?: string;
@@ -25,12 +29,39 @@ export type CalEvent = {
 
 type GCal = { id: string; summary: string; summaryOverride?: string; backgroundColor?: string; primary?: boolean; selected?: boolean; hidden?: boolean; accessRole: string };
 type GEvent = {
-  id: string; status?: string; summary?: string; location?: string; description?: string; htmlLink?: string; hangoutLink?: string;
+  id: string; iCalUID?: string; status?: string; summary?: string; location?: string; description?: string; htmlLink?: string; hangoutLink?: string;
   start?: { date?: string; dateTime?: string }; end?: { date?: string; dateTime?: string };
   organizer?: { email?: string; displayName?: string };
   attendees?: { email: string; displayName?: string; responseStatus?: string; self?: boolean; organizer?: boolean }[];
   conferenceData?: { entryPoints?: { entryPointType: string; uri: string }[] };
 };
+
+const JOIN_HOST = /(^|\.)(zoom\.us|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|whereby\.com|webex\.com)$/i;
+
+const safeUrl = (u: string | undefined): string | undefined => {
+  if (!u) return undefined;
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The first https link in free text whose host is a known video service. */
+export function findJoinUrl(text: string | undefined): string | undefined {
+  for (const m of (text ?? "").matchAll(/https:\/\/[^\s"'<>()]+/g)) {
+    const u = safeUrl(m[0].replace(/&amp;/g, "&").replace(/[.,;:!?]+$/, ""));
+    if (u && JOIN_HOST.test(new URL(u).hostname)) return u;
+  }
+  return undefined;
+}
+
+const joinUrlOf = (e: GEvent): string | undefined =>
+  safeUrl(e.hangoutLink) ??
+  safeUrl(e.conferenceData?.entryPoints?.find((p) => p.entryPointType === "video")?.uri) ??
+  findJoinUrl(e.location) ??
+  findJoinUrl(e.description);
 
 const toEvent = (e: GEvent, calendarKey: string): CalEvent | null => {
   const start = e.start?.dateTime ?? e.start?.date;
@@ -38,13 +69,46 @@ const toEvent = (e: GEvent, calendarKey: string): CalEvent | null => {
   if (!start || !end || e.status === "cancelled") return null;
   return {
     id: e.id, calendarKey, title: e.summary || "(no title)", start, end, allDay: !e.start?.dateTime,
-    location: e.location, description: e.description, link: e.htmlLink,
-    meet: e.hangoutLink ?? e.conferenceData?.entryPoints?.find((p) => p.entryPointType === "video")?.uri,
+    location: e.location, description: e.description, link: e.htmlLink, joinUrl: joinUrlOf(e), iCalUID: e.iCalUID,
     organizer: e.organizer?.displayName ?? e.organizer?.email,
     attendees: (e.attendees ?? []).map((a) => ({ email: a.email, name: a.displayName, status: a.responseStatus, self: a.self, organizer: a.organizer })),
     status: e.status,
   };
 };
+
+const isHoliday = (calendarKey: string) => /holiday/i.test(calendarKey);
+
+/**
+ * One event per real event: the same meeting on several calendars or accounts,
+ * or the same holiday from several holiday calendars, is kept once. Two events
+ * match on iCalUID + start, or on normalised title + start + end. The kept one
+ * has a call link if any does, else comes from a non-holiday calendar.
+ */
+export function mergeDuplicates(events: CalEvent[], calendars: CalendarInfo[]): CalEvent[] {
+  const name = new Map(calendars.map((c) => [c.key, c.name]));
+  const score = (e: CalEvent) => (e.joinUrl ? 2 : 0) + (isHoliday(e.calendarKey) ? 0 : 1);
+  const at = (s: string) => Date.parse(s) || s;
+  const byKey = new Map<string, CalEvent>();
+  const out: CalEvent[] = [];
+  for (const e of events) {
+    const keys = [`t|${e.title.trim().replace(/\s+/g, " ").toLowerCase()}|${at(e.start)}|${at(e.end)}`];
+    if (e.iCalUID) keys.push(`u|${e.iCalUID}|${at(e.start)}`);
+    const own: CalEvent = { ...e, calendars: [name.get(e.calendarKey) ?? ""].filter(Boolean) };
+    const hit = keys.map((k) => byKey.get(k)).find((x) => x);
+    if (!hit) {
+      out.push(own);
+      for (const k of keys) byKey.set(k, own);
+      continue;
+    }
+    const sources = [...new Set([...(hit.calendars ?? []), ...(own.calendars ?? [])])];
+    const joinUrl = hit.joinUrl ?? own.joinUrl;
+    if (score(own) > score(hit)) Object.assign(hit, own);
+    hit.joinUrl = joinUrl;
+    hit.calendars = sources;
+    for (const k of keys) byKey.set(k, hit);
+  }
+  return out;
+}
 
 /** Events between two instants from every shown calendar of every connected account. Failures per account land in `errors`. */
 export async function listEvents(accountId: string, timeMin: string, timeMax: string) {
@@ -71,7 +135,9 @@ export async function listEvents(accountId: string, timeMin: string, timeMax: st
     }
   }));
   calendars.sort((a, b) => a.email.localeCompare(b.email) || Number(b.primary) - Number(a.primary) || a.name.localeCompare(b.name));
-  return { accounts: accounts.map((a) => ({ id: a.id, email: a.email })), calendars, events, errors };
+  // Stable order before merging, so the same copy wins every time.
+  events.sort((a, b) => a.calendarKey.localeCompare(b.calendarKey) || a.id.localeCompare(b.id));
+  return { accounts: accounts.map((a) => ({ id: a.id, email: a.email })), calendars, events: mergeDuplicates(events, calendars), errors };
 }
 
 export type NewEvent = { googleAccountId: string; calendarId: string; title: string; start: string; end: string; allDay: boolean; location?: string; attendees?: string[] };

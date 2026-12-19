@@ -10,6 +10,9 @@
   import Attachments from "#lib/components/cells/Attachments.svelte";
   import { linkedIds, progress, short, type CellCtx } from "#lib/components/cells/meta";
   import { send } from "#lib/components/api";
+  import ViewTools from "#lib/components/ViewTools.svelte";
+  import SortBtn from "#lib/components/SortBtn.svelte";
+  import { view, fieldKey, fieldText, matches, sortRows, type SortKey } from "#lib/components/rowview.svelte";
   import type { Column, FieldValue, Task, TaskStatus } from "#lib/sheets";
   import type { Nav } from "#lib/accounts/sheets";
   import type { PageProps } from "./$types";
@@ -40,12 +43,45 @@
     },
   });
 
+  const CHIPS = [
+    { id: "open", label: "Open" },
+    { id: "due", label: "Due ≤ today" },
+    { id: "doing", label: "Doing" },
+    { id: "github", label: "GitHub" },
+  ];
+  const STATUS_ORDER: Record<TaskStatus, number> = { todo: 0, doing: 1, done: 2 };
+  const today = new Date().toLocaleDateString("en-CA");
+  const keyOf = (t: Task, k: string): SortKey => {
+    if (k === "title") return t.title.toLowerCase();
+    if (k === "status") return STATUS_ORDER[t.status];
+    if (k === "due") return t.due;
+    if (k === "hard") return t.hardDue;
+    if (k === "people") return t.people.join(", ").toLowerCase() || null;
+    const c = columns.find((x) => x.id === k);
+    return c ? fieldKey(c, t.fields[c.id]) : null;
+  };
+  const shown = $derived.by(() => {
+    const chips = view.chips;
+    const q = view.q;
+    let out = tasks.filter(
+      (t) =>
+        (!chips.has("open") || t.status !== "done") &&
+        (!chips.has("doing") || t.status === "doing") &&
+        (!chips.has("github") || !!t.github) &&
+        (!chips.has("due") || (t.status !== "done" && [t.due, t.hardDue].some((d) => d && d <= today))) &&
+        matches(q, [t.title, t.notes, ...t.people, ...t.attachments.map((a) => a.name), ...Object.values(t.fields).map(fieldText)].join(" ")),
+    );
+    const s = view.sort;
+    if (s) out = sortRows(out, (t) => keyOf(t, s.key), s.dir);
+    return out;
+  });
+
   const groups = $derived.by(() => {
     const out = boards
-      .map((b) => ({ id: b.id as string | null, name: b.name, color: b.color, tasks: tasks.filter((t) => t.boardId === b.id) }))
+      .map((b) => ({ id: b.id as string | null, name: b.name, color: b.color, tasks: shown.filter((t) => t.boardId === b.id) }))
       .filter((g) => g.tasks.length);
     const known = new Set(boards.map((b) => b.id));
-    const loose = tasks.filter((t) => !t.boardId || !known.has(t.boardId));
+    const loose = shown.filter((t) => !t.boardId || !known.has(t.boardId));
     if (loose.length) out.push({ id: null, name: "Loose", color: "transparent", tasks: loose });
     return out;
   });
@@ -125,7 +161,7 @@
 <svelte:head><title>Tasks</title></svelte:head>
 
 <Shell>
-  <header class="pagehead"><h1>Tasks</h1></header>
+  <header class="pagehead"><h1>Tasks</h1><ViewTools chips={CHIPS} label="Search tasks" /></header>
   {#if data.unavailable}
     <Unavailable />
   {:else}
@@ -133,16 +169,16 @@
       <table class="sh">
         <thead>
           <tr>
-            <th class="sh-w"></th>
-            <th>Task</th>
+            <th class="sh-w"><SortBtn key="status" /></th>
+            <th><SortBtn key="title" label="Task" /></th>
             <th>Description</th>
             <th>Attachments</th>
-            {#each columns as c (c.id)}<th><ColumnHead col={c} onchanged={(n) => onColumn(c.id, n)} /></th>{/each}
+            {#each columns as c (c.id)}<th><ColumnHead col={c} onchanged={(n) => onColumn(c.id, n)} /><SortBtn key={c.id} /></th>{/each}
             <th class="sh-w"><AddColumn scope="tasks" oncreated={(c) => (columns = [...columns, c])} /></th>
             <th>GitHub · Claude</th>
-            <th>Due</th>
-            <th>Hard stop</th>
-            <th>People</th>
+            <th><SortBtn key="due" label="Due" /></th>
+            <th><SortBtn key="hard" label="Hard stop" /></th>
+            <th><SortBtn key="people" label="People" /></th>
             <th>Pinned to</th>
           </tr>
         </thead>
@@ -231,6 +267,7 @@
           {/each}
         </tbody>
       </table>
+      {#if tasks.length && !shown.length}<p class="none">No tasks match this view.</p>{/if}
       <div class="sh-add"><button onclick={() => addTask(null)}>+ Add task</button></div>
     </div>
   {/if}
@@ -243,6 +280,7 @@
   .gadd { margin-left: 14px; background: none; border: 0; padding: 0; font: 11px var(--mono); color: #888; cursor: pointer; }
   .gadd:hover { color: var(--ink); }
   .title { display: flex; align-items: center; gap: 4px; min-width: 220px; }
+  .none { padding: 14px 20px; color: #888; }
   .err { color: #c4302b; font: 11px var(--mono); margin-top: 3px; }
   .gh { display: flex; flex-wrap: wrap; gap: 3px; align-items: center; min-width: 150px; }
   .gh .sh-chip { margin: 0; }

@@ -4,6 +4,7 @@
   import Cell from "./cells/Cell.svelte";
   import ColumnHead from "./cells/ColumnHead.svelte";
   import AddColumn from "./cells/AddColumn.svelte";
+  import SortBtn from "./SortBtn.svelte";
   import { itemLabel, short, type CellCtx } from "./cells/meta";
   import { linkParts, todoParts } from "./text";
 
@@ -74,15 +75,15 @@
 <table class="sh">
   <thead>
     <tr>
-      <th>Kind</th>
-      <th>Item</th>
+      <th><SortBtn key="kind" label="Kind" /></th>
+      <th><SortBtn key="item" label="Item" /></th>
       {#each columns as c (c.id)}
-        <th><ColumnHead col={c} onchanged={(n) => oncolumns(n ? columns.map((x) => (x.id === c.id ? n : x)) : columns.filter((x) => x.id !== c.id))} /></th>
+        <th><ColumnHead col={c} onchanged={(n) => oncolumns(n ? columns.map((x) => (x.id === c.id ? n : x)) : columns.filter((x) => x.id !== c.id))} /><SortBtn key={c.id} /></th>
       {/each}
       <th class="sh-w"><AddColumn {scope} oncreated={(c) => oncolumns([...columns, c])} /></th>
       <th>Detail</th>
       <th>Tied to</th>
-      <th>Tasks</th>
+      <th><SortBtn key="tasks" label="Tasks" /></th>
     </tr>
   </thead>
   <tbody>

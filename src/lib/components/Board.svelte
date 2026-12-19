@@ -4,6 +4,8 @@
   import { sectionsOf, type Column, type FieldValue, type Task, type TaskStatus } from "#lib/sheets";
   import { FONTS, applyFont, savedFont, type FontKey } from "#lib/fonts";
   import BoardSheet from "./BoardSheet.svelte";
+  import ViewTools from "./ViewTools.svelte";
+  import { view as sheetView, fieldKey, fieldText, matches, sortRows, type SortKey } from "./rowview.svelte";
   import RelStrings from "./RelStrings.svelte";
   import { itemLabel, linkedIds, pinVal, progress, TYPES, type CellCtx, type ItemRef } from "./cells/meta";
   import {
@@ -469,8 +471,48 @@
     if (id && layout !== "board") document.querySelector(`tr[data-row="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
   });
   const chainName = $derived(section?.name ?? "");
-  // In a section, its card comes first.
-  const rows = $derived(Object.values(items).filter((i) => !chainIds || chainIds.has(i.id)).sort((a, b) => (a.id === card ? -1 : b.id === card ? 1 : 0)));
+  // Search and chips narrow the sheet and dim the pins that don't match.
+  const CHIPS = [
+    { id: "card", label: "Cards" },
+    { id: "contact", label: "Contacts" },
+    { id: "tasks", label: "Has tasks" },
+    { id: "open", label: "Open tasks" },
+  ];
+  const tasksOf = (id: string) => boardTasks.filter((t) => t.itemId === id);
+  const viewMatch = $derived.by(() => {
+    const chips = sheetView.chips;
+    const q = sheetView.q;
+    if (!chips.size && !q.trim()) return null;
+    const kinds = ["card", "contact"].filter((k) => chips.has(k));
+    const ids = new Set<string>();
+    for (const it of Object.values(items)) {
+      const ts = tasksOf(it.id);
+      if (kinds.length && !kinds.includes(it.kind)) continue;
+      if (chips.has("tasks") && !ts.length) continue;
+      if (chips.has("open") && !ts.some((t) => t.status !== "done")) continue;
+      const c = it.contact;
+      const text = [it.text, it.fileName, c?.role, c?.company, c?.email, ...Object.values(it.f ?? {}).map(fieldText), ...ts.map((t) => t.title)];
+      if (matches(q, text.filter(Boolean).join(" "))) ids.add(it.id);
+    }
+    return ids;
+  });
+  const STATUS_RANK = { todo: 0, doing: 1, done: 2 } as const;
+  const rowKey = (it: Item, k: string): SortKey => {
+    if (k === "kind") return it.kind;
+    if (k === "item") return itemLabel(it).toLowerCase();
+    if (k === "tasks") {
+      const ts = tasksOf(it.id);
+      return ts.length ? Math.min(...ts.map((t) => STATUS_RANK[t.status])) * 1000 - ts.length : null;
+    }
+    const c = cols.find((x) => x.id === k);
+    return c ? fieldKey(c, it.f?.[c.id]) : null;
+  };
+  // In a section, its card comes first unless the sheet is sorted.
+  const rows = $derived.by(() => {
+    const base = Object.values(items).filter((i) => (!chainIds || chainIds.has(i.id)) && (!viewMatch || viewMatch.has(i.id)));
+    const s = sheetView.sort;
+    return s ? sortRows(base, (it) => rowKey(it, s.key), s.dir) : base.sort((a, b) => (a.id === card ? -1 : b.id === card ? 1 : 0));
+  });
   const relCols = $derived(cols.filter((c) => c.type === "relation"));
 
   const rollupFor = (id: string) => {
@@ -1108,7 +1150,7 @@
             stringFrom={(visibleDraft?.from ?? stringMode?.from) === it.id}
             scale={view.s}
             {fileBase}
-            dim={(!!chainIds && !chainIds.has(it.id)) || (!!selSections && !selSections.has(it.id))}
+            dim={(!!chainIds && !chainIds.has(it.id)) || (!!selSections && !selSections.has(it.id)) || (!!viewMatch && !viewMatch.has(it.id))}
             tasks={tasksByItem.get(it.id)}
             tags={boardId ? tagsFor(it) : []}
             onOpenContact={() => (editing = it.id)}
@@ -1273,6 +1315,7 @@
           <button class:on={layout === l} aria-pressed={layout === l} onclick={() => setLayout(l)}>{l[0].toUpperCase() + l.slice(1)}</button>
         {/each}
       </div>
+      <ViewTools chips={CHIPS} label="Search board" />
       <div class="tools">
         <button class="btn" onclick={fit} aria-keyshortcuts="0" title="Show everything (0)">Fit</button>
         <button class="btn" onclick={organize} aria-keyshortcuts="O" title="Arrange as a graph, most-connected in the middle (O)">Organize</button>
@@ -1405,4 +1448,16 @@
   .sheetpane { overflow: auto; min-width: 0; }
   .l-split .sheetpane { border-right: 1px solid var(--rule); }
   .app.embedded { position: relative; overflow: hidden; min-width: 0; }
+
+  /* Phones: header wraps, Split stacks the sheet above the board. */
+  @media (max-width: 720px) {
+    .bhead h1 { flex: 1 1 100%; }
+    .seg { margin-left: 0; }
+    .seg button { min-height: 40px; padding: 0 12px; }
+    .tools { flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; }
+    .secdesc { padding: 8px 12px; }
+    .work.l-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+    .l-split .sheetpane { border-right: 0; border-bottom: 1px solid var(--ink); }
+    .menu button { min-height: 40px; }
+  }
 </style>

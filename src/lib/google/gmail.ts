@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { randomBytes } from "node:crypto";
+import { pool } from "../accounts/db";
 import { gfetch, GoogleError, type GoogleAccount } from "./auth";
 
 /**
@@ -292,45 +293,104 @@ export async function attachment(accountId: string, gid: string, messageId: stri
 
 // ---- people activity ----------------------------------------------------
 
-export type Activity = { name: string; email: string; lastAt: number | null; threads: number; capped: boolean };
+export type Activity = {
+  name: string; email: string; lastAt: number | null; threads: number; capped: boolean;
+  /** The newest thread with them: its subject, id, Google account, and whether its last message was theirs (in) or yours (out). */
+  lastSubject: string; lastThreadId: string | null; googleAccountId: string | null; direction: "in" | "out" | null;
+};
 const ACTIVITY_PEOPLE = 60;
 const ACTIVITY_THREADS = 50;
-const ACTIVITY_TTL = 10 * 60_000;
-const activityCache = new Map<string, { at: number; data: Activity[] }>();
+const ACTIVITY_STALE_MIN = 30;
+const refreshing = new Map<string, Promise<void>>();
 
-/** Per person: threads with them across all accounts (capped) and the latest one's date. Cached 10 minutes. */
-export async function peopleActivity(accountId: string, accounts: GoogleAccount[], people: { name: string; email: string }[]): Promise<Activity[]> {
-  const hit = activityCache.get(accountId);
-  if (hit && Date.now() - hit.at < ACTIVITY_TTL) return hit.data;
-  const jobs = people.slice(0, ACTIVITY_PEOPLE).flatMap((p) => accounts.map((a) => ({ p, a })));
-  const found = await pmap(jobs, 6, async ({ p, a }) => {
-    try {
-      const q = new URLSearchParams({ q: `from:${p.email} OR to:${p.email}`, maxResults: String(ACTIVITY_THREADS) });
-      const r = await gfetch<{ threads?: { id: string }[]; nextPageToken?: string }>(accountId, a.id, `${API}/threads?${q}`);
-      const ts = r.threads ?? [];
-      let lastAt: number | null = null;
-      if (ts[0]) {
-        const t = await gfetch<{ messages?: RawMsg[] }>(accountId, a.id, `${API}/threads/${encodeURIComponent(ts[0].id)}?format=minimal`);
-        lastAt = Math.max(0, ...(t.messages ?? []).map((m) => Number(m.internalDate ?? 0))) || null;
+type Found = { email: string; ok: boolean; n: number; more: boolean; lastAt: number | null; subject: string; threadId: string | null; gid: string | null; out: boolean };
+
+/**
+ * Re-reads Gmail for people whose cached activity (cb_person_activity) is
+ * older than 30 minutes: their thread count and newest thread, per person
+ * across every account. One run per account at a time; failed lookups keep
+ * the old row. A 401 from Google stops the run and is thrown.
+ */
+export function refreshActivity(accountId: string, accounts: GoogleAccount[], people: { email: string }[]): Promise<void> {
+  const running = refreshing.get(accountId);
+  if (running) return running;
+  const run = (async () => {
+    if (!accounts.length) return;
+    const emails = [...new Set(people.map((p) => p.email))].slice(0, ACTIVITY_PEOPLE);
+    const fresh = await pool().query<{ email: string }>(
+      `select email from cb_person_activity where account_id = $1 and email = any($2) and updated_at > now() - make_interval(mins => $3)`,
+      [accountId, emails, ACTIVITY_STALE_MIN],
+    );
+    const skip = new Set(fresh.rows.map((r) => r.email));
+    const mine = new Set(accounts.map((a) => a.email.toLowerCase()));
+    const jobs = emails.filter((e) => !skip.has(e)).flatMap((email) => accounts.map((a) => ({ email, a })));
+    const meta = new URLSearchParams({ format: "metadata" });
+    for (const h of ["From", "Subject"]) meta.append("metadataHeaders", h);
+    const found = await pmap(jobs, 6, async ({ email, a }): Promise<Found> => {
+      try {
+        const q = new URLSearchParams({ q: `from:${email} OR to:${email}`, maxResults: String(ACTIVITY_THREADS) });
+        const r = await gfetch<{ threads?: { id: string }[]; nextPageToken?: string }>(accountId, a.id, `${API}/threads?${q}`);
+        const ts = r.threads ?? [];
+        const f: Found = { email, ok: true, n: ts.length, more: !!r.nextPageToken, lastAt: null, subject: "", threadId: null, gid: null, out: false };
+        if (ts[0]) {
+          const t = await gfetch<{ messages?: RawMsg[] }>(accountId, a.id, `${API}/threads/${encodeURIComponent(ts[0].id)}?${meta}`);
+          const msgs = t.messages ?? [];
+          const last = msgs.reduce<RawMsg | null>((b, m) => (!b || Number(m.internalDate ?? 0) > Number(b.internalDate ?? 0) ? m : b), null);
+          if (last) {
+            f.lastAt = Number(last.internalDate ?? 0) || null;
+            f.subject = oneLine(decodeWords(header(msgs[0].payload?.headers, "Subject"))).slice(0, 300);
+            f.threadId = ts[0].id;
+            f.gid = a.id;
+            f.out = mine.has(parseFrom(header(last.payload?.headers, "From")).email);
+          }
+        }
+        return f;
+      } catch (e) {
+        if (e instanceof GoogleError && e.status === 401) throw e;
+        return { email, ok: false, n: 0, more: false, lastAt: null, subject: "", threadId: null, gid: null, out: false };
       }
-      return { email: p.email, n: ts.length, more: !!r.nextPageToken, lastAt };
-    } catch (e) {
-      if (e instanceof GoogleError && e.status === 401) throw e;
-      return { email: p.email, n: 0, more: false, lastAt: null };
+    });
+    for (const email of new Set(jobs.map((j) => j.email))) {
+      const fs = found.filter((f) => f.email === email);
+      if (fs.some((f) => !f.ok)) continue;
+      const newest = fs.filter((f) => f.lastAt != null).sort((x, y) => y.lastAt! - x.lastAt!)[0];
+      await pool().query(
+        `insert into cb_person_activity (account_id, email, last_at, last_subject, last_thread_id, google_account_id, direction, threads, capped, updated_at)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+         on conflict (account_id, email) do update set last_at = $3, last_subject = $4, last_thread_id = $5, google_account_id = $6,
+           direction = $7, threads = $8, capped = $9, updated_at = now()`,
+        [accountId, email, newest ? new Date(newest.lastAt!) : null, newest?.subject ?? "", newest?.threadId ?? null, newest?.gid ?? null,
+          newest ? (newest.out ? "out" : "in") : null, fs.reduce((n, f) => n + f.n, 0), fs.some((f) => f.more)],
+      );
     }
-  });
-  const data = people.slice(0, ACTIVITY_PEOPLE).map((p): Activity => {
-    const mine = found.filter((f) => f.email === p.email);
-    const lasts = mine.map((f) => f.lastAt).filter((x): x is number => x != null);
+  })().finally(() => refreshing.delete(accountId));
+  refreshing.set(accountId, run);
+  return run;
+}
+
+/** Cached activity for these people, one entry each (zeros when never read); never asks Google. */
+export async function readActivity(accountId: string, people: { name: string; email: string }[]): Promise<Activity[]> {
+  const r = await pool().query<{
+    email: string; last_at: Date | null; last_subject: string; last_thread_id: string | null; google_account_id: string | null;
+    direction: "in" | "out" | null; threads: number; capped: boolean;
+  }>(
+    `select email, last_at, last_subject, last_thread_id, google_account_id, direction, threads, capped from cb_person_activity where account_id = $1 and email = any($2)`,
+    [accountId, people.map((p) => p.email)],
+  );
+  const by = new Map(r.rows.map((x) => [x.email, x]));
+  return people.map((p): Activity => {
+    const x = by.get(p.email);
     return {
-      name: p.name, email: p.email,
-      lastAt: lasts.length ? Math.max(...lasts) : null,
-      threads: mine.reduce((n, f) => n + f.n, 0),
-      capped: mine.some((f) => f.more),
+      name: p.name, email: p.email, lastAt: x?.last_at ? x.last_at.getTime() : null, threads: x?.threads ?? 0, capped: x?.capped ?? false,
+      lastSubject: x?.last_subject ?? "", lastThreadId: x?.last_thread_id ?? null, googleAccountId: x?.google_account_id ?? null, direction: x?.direction ?? null,
     };
   });
-  activityCache.set(accountId, { at: Date.now(), data });
-  return data;
+}
+
+/** Per person: threads with them across all accounts (capped) and the newest one. Refreshes stale rows first. */
+export async function peopleActivity(accountId: string, accounts: GoogleAccount[], people: { name: string; email: string }[]): Promise<Activity[]> {
+  await refreshActivity(accountId, accounts, people);
+  return readActivity(accountId, people.slice(0, ACTIVITY_PEOPLE));
 }
 
 /** Each person's email addresses, lowercased (a contact's email field may hold several). */

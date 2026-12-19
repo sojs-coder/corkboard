@@ -1431,3 +1431,33 @@ tr:hover .sh-x { visibility: visible; }
 .sh-add button { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
 .sh-add button:hover { color: var(--ink); }
 .sh-adder { border: 0; background: none; color: #888; font: 12px var(--ui); max-width: 60px; outline: none; }
+
+/* Phones: header tools wrap, wide sheets scroll inside their pane with a sticky first column, bigger tap targets */
+@media (max-width: 720px) {
+  .pagehead { flex-wrap: wrap; gap: 8px 10px; padding: 10px 12px; }
+  .pagehead h1 { min-width: 0; overflow-wrap: anywhere; }
+  .pagehead .hdr-tools { flex-wrap: wrap; justify-content: flex-end; }
+  .pagehead input, .pagehead select { font-size: 16px; } /* stops iOS zooming in on focus */
+  .pagebody { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .btn { min-height: 40px; min-width: 40px; display: inline-flex; align-items: center; justify-content: center; }
+  /* The name column stays put while the rest scrolls sideways: the first column on People,
+     the title after the status bullet on Tasks, and the item (with Kind hidden) on board sheets. */
+  .sh tr > :first-child,
+  .sh:has(.sh-bullet) tr:not(.sh-group) > :nth-child(2),
+  .sh:has(td.sh-kind) tr > :nth-child(2) { position: sticky; left: 0; z-index: 1; background: var(--panel); box-shadow: inset -1px 0 var(--rule); }
+  .sh:has(.sh-bullet) tr > :first-child { width: 36px; min-width: 36px; max-width: 36px; box-sizing: border-box; padding-left: 8px; padding-right: 8px; overflow: hidden; box-shadow: none; }
+  .sh:has(.sh-bullet) tr:not(.sh-group) > :nth-child(2) { left: 36px; }
+  .sh:has(td.sh-kind) tr > :first-child { display: none; }
+  .sh th { z-index: 2; }
+  .sh thead tr > :first-child,
+  .sh:has(.sh-bullet) thead tr > :nth-child(2),
+  .sh:has(td.sh-kind) thead tr > :nth-child(2) { z-index: 3; }
+  .sh tr.sh-row:hover > td { background: #f2f2ee; }
+  .sh tr.sh-row.sh-sel > td, .sh tr.sh-row.sh-sel:hover > td { background: #fbffe6; }
+  .sh tr.sh-group > td { background: var(--panel); }
+  .sh td { padding-top: 10px; padding-bottom: 10px; }
+  .sh-in { font-size: 16px; min-width: 140px; }
+  .sh-x { visibility: visible; min-width: 32px; min-height: 32px; }
+  .sh-add { flex-wrap: wrap; }
+  .sh-add button { min-height: 40px; }
+}

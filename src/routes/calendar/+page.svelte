@@ -359,7 +359,7 @@
           <p class="when">{whenText(ev)}</p>
           {#if ev.location}<p><span class="lbl">Where</span><br />{ev.location}</p>{/if}
           <div class="links">
-            {#if ev.meet}<a class="btn dark" href={ev.meet} target="_blank" rel="noopener noreferrer">Join Meet</a>{/if}
+            {#if ev.joinUrl}<a class="btn dark" href={ev.joinUrl} target="_blank" rel="noopener noreferrer">Join</a>{/if}
             {#if ev.link}<a class="btn" href={ev.link} target="_blank" rel="noopener noreferrer">Open in Google</a>{/if}
           </div>
           {#if ev.organizer}<p><span class="lbl">Organizer</span><br />{ev.organizer}</p>{/if}
@@ -469,4 +469,16 @@
   .side input, .side select { font: 13px var(--ui); border: 1px solid var(--rule); border-radius: 5px; padding: 5px 7px; background: #fff; color: var(--ink); }
   .side input.big { font-size: 15px; font-weight: 600; border: 0; border-bottom: 1px solid var(--ink); border-radius: 0; padding: 4px 0; background: none; }
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+  /* Phones: the week and month grids keep a usable width and scroll sideways; details open as a bottom sheet. */
+  @media (max-width: 720px) {
+    .seg button { min-height: 38px; }
+    .bar { padding: 7px 12px; }
+    .cal { min-height: 32px; }
+    .week, .month { min-width: 640px; }
+    .side { position: fixed; top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 75dvh; z-index: 40; border-left: 0; border-top: 1px solid var(--ink);
+      box-shadow: 0 -10px 40px #0003; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+    .side input, .side select { font-size: 16px; }
+    .x { min-width: 40px; min-height: 40px; }
+  }
 </style>

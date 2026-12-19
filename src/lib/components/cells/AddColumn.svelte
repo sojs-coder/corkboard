@@ -80,4 +80,10 @@
   .err { font-size: 12px; color: #c4302b; }
   .row { display: flex; gap: 12px; justify-content: flex-end; align-items: center; }
   .go { background: var(--ink); color: #fff; border: 0; padding: 5px 12px; border-radius: 5px; font: 12px var(--mono); cursor: pointer; }
+  @media (max-width: 720px) {
+    .pop { left: 8px !important; right: 8px; width: auto; max-height: calc(100dvh - 16px); overflow: auto; }
+    .pop input { font-size: 16px; }
+    .grid { grid-template-columns: repeat(2, 1fr); }
+    .tb, .go { min-height: 40px; }
+  }
 </style>

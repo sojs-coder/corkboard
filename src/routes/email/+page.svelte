@@ -25,7 +25,9 @@
   let errors = $state<{ account: string; error: string }[]>([]);
   let loading = $state(false);
   let err = $state("");
-  let open = $state<{ account: string; id: string } | null>(null);
+  // ?open=<google account id>:<thread id> opens that thread (Today's Reply links here).
+  const asked = /^([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{1,64})$/.exec(page.url.searchParams.get("open") ?? "");
+  let open = $state<{ account: string; id: string } | null>(asked ? { account: asked[1], id: asked[2] } : null);
   let composing = $state(false);
   let seq = 0;
 
@@ -95,7 +97,7 @@
   {:else if data.state === "none"}
     <p class="note">No Google account connected. <a class="btn" href="/api/google/connect" data-sveltekit-reload>Connect Google</a></p>
   {:else}
-    <div class="pagebody mail">
+    <div class="pagebody mail" class:reading={composing || (open && openAcct)}>
       <div class="list">
         {#each errors as e (e.account)}
           <p class="err">{accts.get(e.account)?.email}: {e.error.slice(0, 160)}</p>
@@ -128,6 +130,7 @@
         {/if}
       </div>
       <section class="pane">
+        <button class="back" onclick={() => { open = null; composing = false; }}>‹ Inbox</button>
         {#if composing}
           <Compose accounts={data.accounts} onClose={(sent) => { composing = false; if (sent) load(); }} />
         {:else if open && openAcct}
@@ -171,4 +174,19 @@
   .more { display: block; margin: 12px auto; }
   .pad { padding: 12px 14px; margin: 0; }
   .err { color: #c4302b; font-size: 12px; padding: 6px 14px; margin: 0; }
+  .back { display: none; }
+
+  /* Phones: the list and the open thread take turns. */
+  @media (max-width: 720px) {
+    .seg button { min-height: 36px; }
+    .hdr-tools { flex: 1 1 100%; }
+    .hdr-tools input { flex: 1; width: auto; min-width: 0; font-size: 16px; }
+    .mail { grid-template-columns: minmax(0, 1fr); }
+    .list { border-right: 0; }
+    .row { padding-top: 12px; padding-bottom: 12px; }
+    .mail:not(.reading) .pane, .mail.reading .list { display: none; }
+    .pane { display: flex; flex-direction: column; }
+    .pane > :global(*:not(.back)) { flex: 1; min-height: 0; }
+    .back { display: block; flex: none; min-height: 44px; padding: 0 14px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--rule); font: 600 13px var(--ui); color: var(--ink); cursor: pointer; }
+  }
 </style>

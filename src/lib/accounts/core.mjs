@@ -281,6 +281,19 @@ create table if not exists cb_code_sessions (
   created_at timestamptz not null default now()
 );
 create index if not exists cb_code_sessions_account on cb_code_sessions (account_id);
+create table if not exists cb_person_activity (
+  account_id text not null references cb_accounts(id) on delete cascade,
+  email text not null,
+  last_at timestamptz,
+  last_subject text not null default '',
+  last_thread_id text,
+  google_account_id text,
+  direction text,
+  threads integer not null default 0,
+  capped boolean not null default false,
+  updated_at timestamptz not null default now(),
+  primary key (account_id, email)
+);
 create table if not exists cb_meta (
   board_id text not null references cb_boards(id) on delete cascade,
   key text not null,

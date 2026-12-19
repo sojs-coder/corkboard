@@ -7,13 +7,15 @@
   import AddColumn from "#lib/components/cells/AddColumn.svelte";
   import { linkedIds, progress, type CellCtx } from "#lib/components/cells/meta";
   import { send } from "#lib/components/api";
+  import ViewTools from "#lib/components/ViewTools.svelte";
+  import SortBtn from "#lib/components/SortBtn.svelte";
+  import { view, fieldKey, fieldText, matches, sortRows, type SortKey } from "#lib/components/rowview.svelte";
   import { contactKey } from "#lib/contacts";
   import type { Column, FieldValue, Fields } from "#lib/sheets";
   import type { Nav } from "#lib/accounts/sheets";
   import type { PageProps } from "./$types";
 
   let { data }: PageProps = $props();
-  let q = $state("");
 
   let columns = $derived(data.unavailable ? [] : data.columns);
   let fields = $derived<Record<string, Fields>>(data.unavailable ? {} : data.fields);
@@ -43,16 +45,33 @@
     return m;
   });
 
+  const CHIPS = [
+    { id: "open", label: "Open tasks" },
+    { id: "email", label: "Has email" },
+  ];
+  type Person = (typeof list)[number];
+  const keyOf = (p: Person, k: string): SortKey => {
+    if (k === "name") return p.name.toLowerCase();
+    if (k === "role") return [p.contact.role, p.contact.company].filter(Boolean).join(", ").toLowerCase() || null;
+    if (k === "email") return p.contact.email?.toLowerCase() || null;
+    if (k === "open") return openTasks.get(contactKey(p.name))?.length || null;
+    const c = columns.find((x) => x.id === k);
+    return c ? fieldKey(c, fields[contactKey(p.name)]?.[c.id]) : null;
+  };
   const shown = $derived.by(() => {
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return list;
-    return list.filter((p) => {
-      const own = Object.values(fields[contactKey(p.name)] ?? {}).map((v) => (typeof v === "string" ? v : ""));
-      const hay = [p.name, p.contact.role, p.contact.company, p.contact.email, p.contact.phone, ...own, ...p.boards.map((b) => b.name)]
-        .join(" ")
-        .toLowerCase();
-      return words.every((w) => hay.includes(w));
+    const chips = view.chips;
+    const q = view.q;
+    let out = list.filter((p) => {
+      const own = Object.values(fields[contactKey(p.name)] ?? {}).map(fieldText);
+      return (
+        (!chips.has("open") || !!openTasks.get(contactKey(p.name))?.length) &&
+        (!chips.has("email") || !!p.contact.email) &&
+        matches(q, [p.name, p.contact.role, p.contact.company, p.contact.email, p.contact.phone, ...own, ...p.boards.map((b) => b.name)].join(" "))
+      );
     });
+    const s = view.sort;
+    if (s) out = sortRows(out, (p) => keyOf(p, s.key), s.dir);
+    return out;
   });
 
   async function setField(name: string, colId: string, v: FieldValue | null) {
@@ -85,7 +104,7 @@
   <header class="pagehead">
     <h1>People</h1>
     {#if err}<span class="err">{err}</span>{/if}
-    <input class="search" type="search" placeholder="Search" bind:value={q} aria-label="Search people" />
+    <ViewTools chips={CHIPS} label="Search people" />
   </header>
   {#if data.unavailable}
     <Unavailable />
@@ -94,14 +113,14 @@
       <table class="sh">
         <thead>
           <tr>
-            <th>Name</th>
-            {#each columns as c (c.id)}<th><ColumnHead col={c} onchanged={(n) => onColumn(c.id, n)} /></th>{/each}
+            <th><SortBtn key="name" label="Name" /></th>
+            {#each columns as c (c.id)}<th><ColumnHead col={c} onchanged={(n) => onColumn(c.id, n)} /><SortBtn key={c.id} /></th>{/each}
             <th class="sh-w"><AddColumn scope="people" oncreated={(c) => (columns = [...columns, c])} /></th>
-            <th>Role</th>
-            <th>Email</th>
+            <th><SortBtn key="role" label="Role" /></th>
+            <th><SortBtn key="email" label="Email" /></th>
             <th>Phone</th>
             <th>Boards</th>
-            <th>Open tasks</th>
+            <th><SortBtn key="open" label="Open tasks" /></th>
           </tr>
         </thead>
         <tbody>
@@ -141,8 +160,6 @@
 </Shell>
 
 <style>
-  .search { margin-left: auto; width: min(280px, 40vw); border: 0; border-bottom: 1px solid var(--rule); background: none; padding: 5px 0; font: inherit; outline: none; }
-  .search:focus { border-bottom-color: var(--ink); }
   .err { color: #c4302b; font: 11px var(--mono); }
   td { white-space: nowrap; }
   td.cf { white-space: normal; }
