@@ -37,9 +37,9 @@
   const gh = (repo: string, path: string) => `https://github.com/${repo}/${path}`;
 
   // Routines: one row per board, token is write-only.
-  type Draft = { repo: string; fireUrl: string; token: string };
-  type R = { boardId: string; repo: string | null; fireUrl: string | null };
-  const blank = (b: R): Draft => ({ repo: b.repo ?? "", fireUrl: b.fireUrl ?? "", token: "" });
+  type Draft = { repo: string; fireUrl: string; prompt: string; token: string };
+  type R = { boardId: string; repo: string | null; fireUrl: string | null; prompt: string };
+  const blank = (b: R): Draft => ({ repo: b.repo ?? "", fireUrl: b.fireUrl ?? "", prompt: b.prompt, token: "" });
   const initial = () => Object.fromEntries(data.routines.map((b) => [b.boardId, blank(b)]));
   let drafts = $state<Record<string, Draft>>(initial());
   $effect.pre(() => {
@@ -51,7 +51,7 @@
     rErr[boardId] = "";
     try {
       const d = drafts[boardId];
-      await send("PUT", `/api/routines/${encodeURIComponent(boardId)}`, { repo: d.repo, fireUrl: d.fireUrl, token: d.token || undefined });
+      await send("PUT", `/api/routines/${encodeURIComponent(boardId)}`, { repo: d.repo, fireUrl: d.fireUrl, prompt: d.prompt, token: d.token || undefined });
       d.token = "";
       await invalidateAll();
     } catch (e) {
@@ -63,7 +63,7 @@
     rErr[boardId] = "";
     try {
       await send("DELETE", `/api/routines/${encodeURIComponent(boardId)}`);
-      drafts[boardId] = { repo: "", fireUrl: "", token: "" };
+      drafts[boardId] = { repo: "", fireUrl: "", prompt: "", token: "" };
       await invalidateAll();
     } catch (e) {
       rErr[boardId] = (e as Error).message;
@@ -118,9 +118,9 @@
     {/each}
 
     <h2 class="lbl">Routines</h2>
-    <p class="hint-r">Optional. Link a board to a Claude Code routine with an API trigger, and ▶ Start on that board's GitHub-issue tasks opens a cloud session on the issue. Paste the routine's fire URL and token; leave a board blank to skip it.</p>
+    <p class="hint-r">Optional. Link a board to a Claude Code routine with an API trigger, and ▶ Start on that board's GitHub-issue tasks opens a cloud session on the issue. Paste the routine's fire URL and token; leave a board blank to skip it. Prompt is added to every run from that board, and a task's Description is added to its own run.</p>
     <table class="routines">
-      <thead><tr><th>Board</th><th>Repo</th><th>Fire URL</th><th>Token</th><th></th></tr></thead>
+      <thead><tr><th>Board</th><th>Repo</th><th>Fire URL</th><th>Prompt</th><th>Token</th><th></th></tr></thead>
       <tbody>
         {#each data.routines as b (b.boardId)}
           {@const d = drafts[b.boardId]}
@@ -128,6 +128,7 @@
             <td class="bname">{b.boardName}</td>
             <td data-l="Repo"><input bind:value={d.repo} placeholder="owner/repo" aria-label="Repo" /></td>
             <td data-l="Fire URL"><input class="url" bind:value={d.fireUrl} placeholder="https://api.anthropic.com/v1/claude_code/routines/…/fire" aria-label="Fire URL" /></td>
+            <td data-l="Prompt"><textarea rows="1" bind:value={d.prompt} placeholder="extra instructions (optional)" aria-label="Prompt"></textarea></td>
             <td data-l="Token"><input type="password" autocomplete="off" bind:value={d.token} placeholder={b.hasToken ? "saved" : "token"} aria-label="Token" /></td>
             <td class="acts">
               <button class="btn" onclick={() => save(b.boardId)}>Save</button>
@@ -156,6 +157,7 @@
   .ci.running { color: #c58a00; }
   .err { color: #c8372d; font-size: 12px; }
   a { color: inherit; }
+  .routines textarea { font: 12px var(--mono); border: 1px solid #ccc; border-radius: 4px; padding: 3px 6px; width: 100%; min-width: 200px; background: none; color: var(--ink); resize: vertical; field-sizing: content; max-height: 12em; }
   .routines input { font: 12px var(--mono); border: 1px solid #ccc; border-radius: 4px; padding: 3px 6px; width: 140px; background: none; color: var(--ink); }
   .routines input.url { width: 100%; min-width: 280px; }
   .hint-r { margin: 0 0 8px; font-size: 12px; color: #666; max-width: 640px; }
@@ -167,7 +169,7 @@
     .routines td { display: block; border: 0; padding: 0; white-space: normal; position: static; }
     .routines td.bname { font-weight: 600; }
     .routines td[data-l]::before { content: attr(data-l); display: block; font: 10px var(--mono); text-transform: uppercase; color: #888; margin-bottom: 2px; }
-    .routines input, .routines input.url { width: 100%; min-width: 0; font-size: 16px; padding: 8px; }
+    .routines input, .routines input.url, .routines textarea { width: 100%; min-width: 0; font-size: 16px; padding: 8px; }
   }
   .routines td.acts { display: flex; gap: 6px; align-items: center; }
 </style>

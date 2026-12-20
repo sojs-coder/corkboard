@@ -85,8 +85,10 @@ export function fireResult(body: unknown): { sessionId: string; url: string } | 
   return { sessionId, url };
 }
 
-export const firePrompt = (repo: string, issue: number, title: string) =>
-  `Work on ${repo}#${issue}: ${title}. Read the issue, implement it on a branch named claude/issue-${issue}, open a draft PR that says 'Closes #${issue}'.`;
+/** The run's text: the issue, then the board's standing prompt, then the task's description. */
+export const firePrompt = (repo: string, issue: number, title: string, boardPrompt = "", notes = "") =>
+  [`Work on ${repo}#${issue}: ${title}. Read the issue, implement it on a branch named claude/issue-${issue}, open a draft PR that says 'Closes #${issue}'.`,
+    boardPrompt.trim(), notes.trim() && `Notes on this task:\n${notes.trim()}`].filter(Boolean).join("\n\n");
 
 // Self-check: CODE_SESSIONS_SELFCHECK=1 npx vite-node src/lib/codeSessions.ts
 if (typeof process !== "undefined" && process.env?.CODE_SESSIONS_SELFCHECK) {
@@ -127,6 +129,8 @@ if (typeof process !== "undefined" && process.env?.CODE_SESSIONS_SELFCHECK) {
   assert(fireResult({ session_id: "s_1", url: "https://claude.ai/code/s_1" })?.url === "https://claude.ai/code/s_1", "fire");
   assert(fireResult({ id: "abc", session_url: "https://evil.example/x" })?.url === "https://claude.ai/code/abc", "fire url pinned");
   assert(fireResult({ session: { id: "q" } })?.sessionId === "q", "nested");
+  assert(firePrompt("o/r", 3, "T", " be brief ", "").endsWith("draft PR that says 'Closes #3'.\n\nbe brief"), "fire prompt board");
+  assert(firePrompt("o/r", 3, "T", "", "use v2").endsWith("\n\nNotes on this task:\nuse v2"), "fire prompt notes");
   assert(fireResult({}) === null && fireResult({ id: "bad id" }) === null, "fire invalid");
   assert(FIRE_URL.test("https://api.anthropic.com/v1/claude_code/routines/rt_01Ab/fire"), "fire url ok");
   assert(!FIRE_URL.test("https://api.anthropic.com.evil/v1/claude_code/routines/x/fire"), "fire url host");

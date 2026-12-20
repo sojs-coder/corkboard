@@ -269,6 +269,7 @@ create table if not exists cb_routines (
   fire_url text not null,
   token text not null
 );
+alter table cb_routines add column if not exists prompt text not null default '';
 create table if not exists cb_code_sessions (
   id text primary key,
   account_id text not null references cb_accounts(id) on delete cascade,

@@ -15,16 +15,16 @@ const MEMBER = "exists (select 1 from cb_board_members m where m.board_id = $2 a
 // ---- routines -----------------------------------------------------------------
 
 /** A board's routine as the browser sees it: never the token. */
-export type RoutineInfo = { boardId: string; boardName: string; repo: string | null; fireUrl: string | null; hasToken: boolean };
+export type RoutineInfo = { boardId: string; boardName: string; repo: string | null; fireUrl: string | null; prompt: string; hasToken: boolean };
 
 export async function listRoutines(accountId: string): Promise<RoutineInfo[]> {
-  const r = await pool().query<{ id: string; name: string; repo: string | null; fire_url: string | null; has_token: boolean }>(
-    `select b.id, b.name, r.repo, r.fire_url, r.token is not null as has_token
+  const r = await pool().query<{ id: string; name: string; repo: string | null; fire_url: string | null; prompt: string | null; has_token: boolean }>(
+    `select b.id, b.name, r.repo, r.fire_url, r.prompt, r.token is not null as has_token
      from cb_board_members m join cb_boards b on b.id = m.board_id left join cb_routines r on r.board_id = b.id
      where m.account_id = $1 order by b.created_at, b.id`,
     [accountId],
   );
-  return r.rows.map((x) => ({ boardId: x.id, boardName: x.name, repo: x.repo, fireUrl: x.fire_url, hasToken: !!x.has_token && !!x.repo }));
+  return r.rows.map((x) => ({ boardId: x.id, boardName: x.name, repo: x.repo, fireUrl: x.fire_url, prompt: x.prompt ?? "", hasToken: !!x.has_token && !!x.repo }));
 }
 
 /** Members only. A missing token keeps the stored one; a new routine needs one. */
@@ -39,12 +39,14 @@ export async function setRoutine(
   if (!FIRE_URL.test(fireUrl)) return { error: "Fire URL must be https://api.anthropic.com/v1/claude_code/routines/<id>/fire." };
   const token = typeof o.token === "string" ? o.token.trim() : "";
   if (token && (token.length > 1000 || /\s/.test(token))) return { error: "That token doesn't look right." };
+  const prompt = typeof o.prompt === "string" ? o.prompt.trim() : "";
+  if (prompt.length > 4000) return { error: "Keep the prompt under 4000 characters." };
   const r = token
     ? await pool().query(
-        `insert into cb_routines (board_id, repo, fire_url, token) select $2, $3, $4, $5 where ${MEMBER}
-         on conflict (board_id) do update set repo = $3, fire_url = $4, token = $5`,
-        [accountId, boardId, repo, fireUrl, seal(token)])
-    : await pool().query(`update cb_routines set repo = $3, fire_url = $4 where board_id = $2 and ${MEMBER}`, [accountId, boardId, repo, fireUrl]);
+        `insert into cb_routines (board_id, repo, fire_url, token, prompt) select $2, $3, $4, $5, $6 where ${MEMBER}
+         on conflict (board_id) do update set repo = $3, fire_url = $4, token = $5, prompt = $6`,
+        [accountId, boardId, repo, fireUrl, seal(token), prompt])
+    : await pool().query(`update cb_routines set repo = $3, fire_url = $4, prompt = $5 where board_id = $2 and ${MEMBER}`, [accountId, boardId, repo, fireUrl, prompt]);
   if (r.rowCount) return "ok";
   const member = await pool().query(`select ${MEMBER} as ok`, [accountId, boardId]);
   return member.rows[0]?.ok ? { error: "Paste the routine's token." } : "not-found";
@@ -64,8 +66,8 @@ export async function startTask(accountId: string, taskId: string): Promise<Task
   const g = task.github;
   if (!g?.repo || !g.issue) return { status: 400, error: "This task isn't linked to a GitHub issue." };
   if (!task.boardId) return { status: 400, error: "Put this task on a board with a routine first." };
-  const r = await pool().query<{ repo: string; fire_url: string; token: string }>(
-    `select repo, fire_url, token from cb_routines where board_id = $2 and ${MEMBER}`, [accountId, task.boardId]);
+  const r = await pool().query<{ repo: string; fire_url: string; token: string; prompt: string }>(
+    `select repo, fire_url, token, prompt from cb_routines where board_id = $2 and ${MEMBER}`, [accountId, task.boardId]);
   const routine = r.rows[0];
   if (!routine || routine.repo.toLowerCase() !== g.repo.toLowerCase())
     return { status: 400, error: `No routine for ${g.repo} on this board. Add one on the Sessions page.` };
@@ -77,7 +79,7 @@ export async function startTask(accountId: string, taskId: string): Promise<Task
     res = await fetch(routine.fire_url, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "anthropic-version": "2026-10-21", "Content-Type": "application/json" },
-      body: JSON.stringify({ text: firePrompt(g.repo, g.issue, task.title) }),
+      body: JSON.stringify({ text: firePrompt(g.repo, g.issue, task.title, routine.prompt, task.notes) }),
       signal: AbortSignal.timeout(20_000),
       redirect: "error",
     });
