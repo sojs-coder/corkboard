@@ -2,7 +2,7 @@
   import { send } from "../api";
   import PersonChip from "./PersonChip.svelte";
   import Attach, { type Picked } from "./Attach.svelte";
-  import { type Acct, type BoardRef, type Message, fmtAddr, when } from "./types";
+  import { type Acct, type BoardRef, type Message, QUOTE_CSS, fmtAddr, hasQuote, splitQuote, when } from "./types";
 
   let { acct, id, known, boards, onRead, onArchived, onAdded }: {
     acct: Acct; id: string; known: Map<string, string>; boards: BoardRef[];
@@ -124,9 +124,11 @@
     }
   }
 
-  function srcdoc(html: string): string {
+  let full = $state<Record<string, boolean>>({});
+
+  function srcdoc(html: string, clip = false): string {
     const img = images ? "https: http: data: cid:" : "data:";
-    return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${img}; style-src 'unsafe-inline' https:; font-src https: data:"><base target="_blank"><style>body{margin:0;font:14px Manrope,system-ui,sans-serif;color:#191919;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style>${html}`;
+    return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${img}; style-src 'unsafe-inline' https:; font-src https: data:"><base target="_blank"><style>body{margin:0;font:14px Manrope,system-ui,sans-serif;color:#191919;overflow-wrap:anywhere}img{max-width:100%;height:auto}${clip ? QUOTE_CSS : ""}</style>${html}`;
   }
 </script>
 
@@ -155,13 +157,17 @@
           <div class="to lbl">to {[...m.to, ...m.cc].map((a) => a.email).join(", ")}</div>
         {/if}
         {#if m.html && showHtml[m.id] !== false}
-          <iframe title="Message" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={srcdoc(m.html)}></iframe>
+          {@const q = hasQuote(m.html)}
+          <iframe title="Message" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={srcdoc(m.html, q && !full[m.id])}></iframe>
           <div class="tools">
+            {#if q}<button class="dots" title={full[m.id] ? "Hide quoted text" : "Show quoted text"} onclick={() => (full[m.id] = !full[m.id])}>•••</button>{/if}
             {#if !images}<button class="link" onclick={() => (images = true)}>Load images</button>{/if}
             {#if m.text}<button class="link" onclick={() => (showHtml[m.id] = false)}>Plain text</button>{/if}
           </div>
         {:else}
-          <div class="text">{m.text}</div>
+          {@const [head, quoted] = splitQuote(m.text)}
+          <div class="text">{full[m.id] || !quoted ? m.text : head}</div>
+          {#if quoted}<button class="dots" title={full[m.id] ? "Hide quoted text" : "Show quoted text"} onclick={() => (full[m.id] = !full[m.id])}>•••</button>{/if}
           {#if m.html}<div class="tools"><button class="link" onclick={() => (showHtml[m.id] = true)}>HTML</button></div>{/if}
         {/if}
         {#if m.attachments?.length}
@@ -206,6 +212,8 @@
   .time { margin-left: auto; font: 11px var(--mono); color: #888; }
   .to { margin-top: 2px; text-transform: none; letter-spacing: 0; }
   .text { margin-top: 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.5; }
+  .dots { font: 10px var(--ui); letter-spacing: 1px; padding: 0 7px; height: 14px; line-height: 14px; border: 0; border-radius: 7px; background: #e8e8e3; color: #555; cursor: pointer; margin-top: 6px; }
+  .dots:hover { background: #dcdcd6; }
   iframe { display: block; width: 100%; height: 60vh; margin-top: 10px; border: 1px solid var(--rule); border-radius: 6px; background: #fff; }
   .tools { display: flex; gap: 12px; margin-top: 6px; }
   .link { border: 0; background: none; padding: 0; font: 11px var(--mono); color: #888; text-decoration: underline; cursor: pointer; }

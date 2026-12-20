@@ -20,3 +20,15 @@ export function when(ms: number): string {
 
 export const fmtAddr = (a: Addr) =>
   a.name && a.name !== a.email.split("@")[0] ? `"${a.name.replace(/["\\\r\n]/g, "")}" <${a.email}>` : a.email;
+
+// Quoted history, clipped behind a "•••" like Gmail.
+/** HTML from Gmail, Apple Mail, Outlook and Yahoo marks its quoted part; these hide it. */
+export const QUOTE_CSS = ".gmail_quote,.yahoo_quoted,blockquote[type=cite],#divRplyFwdMsg,#divRplyFwdMsg~*,#appendonsend,#appendonsend~*{display:none!important}";
+export const hasQuote = (html: string) =>
+  /class=["'][^"']*\b(gmail_quote|yahoo_quoted)\b|<blockquote[^>]*type=["']?cite|id=["']?(divRplyFwdMsg|appendonsend)\b/i.test(html);
+/** Plain text split at the first "On … wrote:", "-----Original Message-----", Outlook header block or "> " line. */
+export function splitQuote(text: string): [string, string] {
+  const m = /^[ \t]*(On\b[^\n]{0,200}(\n[^\n]{0,200})?wrote:[ \t]*$|-{2,}[ \t]*Original Message[ \t]*-{2,}|From:[^\n]*\n(Sent|Date):|>)/m.exec(text);
+  if (!m || !text.slice(0, m.index).trim()) return [text, ""];
+  return [text.slice(0, m.index).trimEnd(), text.slice(m.index)];
+}
