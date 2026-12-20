@@ -31,10 +31,21 @@
   let composing = $state(false);
   let seq = 0;
 
+  // ponytail: first page of each view cached in localStorage, shown at once while a fresh copy loads.
+  // Keyed by the connected Google accounts so another sign-in on this browser never sees it.
+  const cacheKey = () => `mail:${data.accounts.map((a) => a.id).join(",")}:${filter}:${acct ?? ""}:${q}`;
+
   async function load(more = false) {
     const my = ++seq;
     loading = true;
     err = "";
+    if (!more) {
+      try {
+        const c = JSON.parse(localStorage.getItem(cacheKey()) ?? "null");
+        rows = c?.rows ?? [];
+        tokens = c?.tokens ?? {};
+      } catch { rows = []; }
+    }
     const p = new URLSearchParams({ filter });
     if (acct) p.set("acct", acct);
     if (q) p.set("q", q);
@@ -46,6 +57,7 @@
       rows = [...(more ? rows : []), ...r.threads.filter((x) => !seen.has(x.account + x.id))].sort((a, b) => b.date - a.date);
       tokens = r.tokens;
       errors = r.errors;
+      if (!more) try { localStorage.setItem(cacheKey(), JSON.stringify({ rows: r.threads, tokens: r.tokens })); } catch { /* full */ }
     } catch (e) {
       if (my === seq) err = (e as Error).message;
     } finally {
@@ -66,7 +78,7 @@
 
 <Shell>
   <header class="pagehead">
-    <h1>Email</h1>
+    <h1>Email{#if loading && rows.length}<span class="spin" title="Refreshing" aria-label="Refreshing"></span>{/if}</h1>
     {#if data.state === "ok"}
       <div class="seg">
         {#each [["all", "All"], ["unread", "Unread"], ["people", "People"]] as const as [k, label] (k)}
@@ -121,8 +133,9 @@
             </div>
           </div>
         {/each}
-        {#if loading}
+        {#if loading && !rows.length}
           <p class="lbl pad">Loading</p>
+        {:else if loading}<!-- refreshing: the header spinner shows it -->
         {:else if !rows.length && !err}
           <p class="lbl pad">Nothing here</p>
         {:else if hasMore}
@@ -147,6 +160,10 @@
 </Shell>
 
 <style>
+  .spin { display: inline-block; width: 12px; height: 12px; margin-left: 10px; vertical-align: middle;
+    border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; opacity: .45; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } }
   .seg { display: flex; border: 1px solid var(--rule); border-radius: 6px; overflow: hidden; }
   .seg button { font: 11px var(--mono); border: 0; background: none; padding: 5px 10px; color: #666; display: flex; align-items: center; gap: 5px; }
   .seg button + button { border-left: 1px solid var(--rule); }
