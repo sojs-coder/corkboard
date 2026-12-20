@@ -478,6 +478,8 @@
     { id: "tasks", label: "Has tasks" },
     { id: "open", label: "Open tasks" },
   ];
+  let showFilter = $state(false);
+  const filtering = $derived(showFilter || sheetView.chips.size > 0 || !!sheetView.q);
   const tasksOf = (id: string) => boardTasks.filter((t) => t.itemId === id);
   const viewMatch = $derived.by(() => {
     const chips = sheetView.chips;
@@ -1312,10 +1314,11 @@
       </h1>
       <div class="seg" role="group" aria-label="View">
         {#each LAYOUTS as l (l)}
-          <button class:on={layout === l} aria-pressed={layout === l} onclick={() => setLayout(l)}>{l[0].toUpperCase() + l.slice(1)}</button>
+          <button class:on={layout === l} class:split={l === "split"} aria-pressed={layout === l} onclick={() => setLayout(l)}>{l[0].toUpperCase() + l.slice(1)}</button>
         {/each}
       </div>
-      <ViewTools chips={CHIPS} label="Search board" />
+      <button class="btn ftog" class:on={filtering} aria-expanded={filtering} title="Search and filter" onclick={() => (showFilter = !showFilter)}>⌕</button>
+      <div class="vwrap" class:open={filtering}><ViewTools chips={CHIPS} label="Search board" /></div>
       <div class="tools">
         <button class="btn" onclick={fit} aria-keyshortcuts="0" title="Show everything (0)">Fit</button>
         <button class="btn" onclick={organize} aria-keyshortcuts="O" title="Arrange as a graph, most-connected in the middle (O)">Organize</button>
@@ -1329,6 +1332,10 @@
         <details class="more">
           <summary class="btn" title="More">⋯</summary>
           <div class="menu">
+            <button class="mob" onclick={fit}>Fit</button>
+            <button class="mob" onclick={organize}>Organize</button>
+            {#if github.length}<button class="mob" onclick={syncGithub} disabled={syncing}>{syncing ? "Syncing…" : "Sync GitHub"}</button>{/if}
+            <a class="mob" href="/b/{encodeURIComponent(boardId)}/share">Share</a>
             <button onclick={() => importInput?.click()} aria-keyshortcuts="I" title="Add notes from a board file (I)">Import</button>
             <button onclick={exportBoard} aria-keyshortcuts="E" title="Download the board as a file (E)">Export</button>
           </div>
@@ -1440,6 +1447,9 @@
   .more summary { list-style: none; }
   .more summary::-webkit-details-marker { display: none; }
   .menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; display: grid; min-width: 120px; background: #fff; border: 1px solid var(--ink); border-radius: 6px; box-shadow: 0 10px 40px #0002; padding: 4px; }
+  .vwrap { display: contents; }
+  .ftog, .menu .mob { display: none; }
+  .menu a { display: block; padding: 6px 8px; font: 13px var(--ui); color: inherit; text-decoration: none; border-radius: 4px; }
   .menu button { text-align: left; background: none; border: 0; padding: 6px 8px; font: 13px var(--ui); color: inherit; border-radius: 4px; }
   .menu button:hover { background: #f0f0ec; }
   .work { flex: 1; min-height: 0; display: grid; }
@@ -1451,13 +1461,25 @@
 
   /* Phones: header wraps, Split stacks the sheet above the board. */
   @media (max-width: 720px) {
-    .bhead h1 { flex: 1 1 100%; }
+    /* Phones: one header row (name, Sheet/Board, search, ⋯); search and chips fold out below. */
+    .bhead { flex-wrap: wrap; gap: 8px; padding: 10px 12px; }
+    .bhead h1 { flex: 1 1 0; font-size: 17px; }
     .seg { margin-left: 0; }
-    .seg button { min-height: 40px; padding: 0 12px; }
-    .tools { flex: 1 1 auto; flex-wrap: wrap; justify-content: flex-end; }
+    .seg button { min-height: 40px; padding: 0 10px; }
+    .seg button.split { display: none; }
+    .ftog { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; }
+    .ftog.on { background: var(--ink); color: #fff; }
+    .vwrap { display: none; }
+    .vwrap.open { display: block; flex: 1 1 100%; order: 5; }
+    .vwrap :global(.vt) { margin-left: 0; }
+    .tools { flex: none; }
+    .tools > .btn { display: none; }
+    .menu .mob { display: block; }
+    .menu a { min-height: 40px; display: flex; align-items: center; }
+    /* Split doesn't fit a phone: show the board alone. */
+    .work.l-split .sheetpane { display: none; }
     .secdesc { padding: 8px 12px; }
-    .work.l-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-    .l-split .sheetpane { border-right: 0; border-bottom: 1px solid var(--ink); }
+    .work.l-split { grid-template-columns: minmax(0, 1fr); }
     .menu button { min-height: 40px; }
   }
 </style>
