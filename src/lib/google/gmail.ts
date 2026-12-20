@@ -239,7 +239,30 @@ export async function inbox(
 export type Message = {
   id: string; from: Addr; to: Addr[]; cc: Addr[]; subject: string; date: number;
   text: string; html: string; messageId: string; references: string; unread: boolean; attachments: Attachment[];
+  unsub: Unsub | null;
 };
+
+/** How to leave a mailing list: RFC 8058 one-click POST, a mailto, or a link to open. */
+export type Unsub = { post?: string; mailto?: string; link?: string };
+
+const httpUrl = (u: string) => { try { const x = new URL(u); return x.protocol === "https:" || x.protocol === "http:" ? x.href : null; } catch { return null; } };
+const unent = (s: string) => s.replace(/&amp;/g, "&").replace(/&#0*38;/g, "&");
+
+/** From List-Unsubscribe headers first, else an <a> in the HTML whose text says unsubscribe. */
+export function unsubOf(headers: Header[] | undefined, html: string): Unsub | null {
+  const out: Unsub = {};
+  for (const [, u] of header(headers, "List-Unsubscribe").matchAll(/<([^>]+)>/g)) {
+    if (/^mailto:/i.test(u)) out.mailto ??= u.slice(0, 1000);
+    else { const h = httpUrl(u.trim()); if (h) out.link ??= h; }
+  }
+  if (out.link && /one-click/i.test(header(headers, "List-Unsubscribe-Post"))) out.post = out.link;
+  if (!out.link && !out.mailto)
+    for (const [, href, inner] of html.matchAll(/<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+      const h = httpUrl(unent(href.trim()));
+      if (h && /unsubscribe/i.test(inner.replace(/<[^>]*>/g, " "))) { out.link = h; break; }
+    }
+  return out.link || out.mailto ? out : null;
+}
 
 export async function thread(accountId: string, gid: string, id: string): Promise<{ id: string; messages: Message[] }> {
   const t = await gfetch<{ id: string; messages?: RawMsg[] }>(accountId, gid, `${API}/threads/${encodeURIComponent(id)}?format=full`);
@@ -260,7 +283,7 @@ export async function thread(accountId: string, gid: string, id: string): Promis
         unread: !!m.labelIds?.includes("UNREAD"),
         attachments: m.payload ? attachmentsOf(m.payload) : [],
       };
-    }),
+    }).map((m, i) => ({ ...m, unsub: unsubOf(t.messages?.[i].payload?.headers, m.html) })),
   };
 }
 
@@ -406,6 +429,11 @@ export function personEmails(people: { name: string; contact: { email: string } 
 // ---- self-check: GMAIL_SELFTEST=1 npx vite-node src/lib/google/gmail.ts ----
 
 if (process.env.GMAIL_SELFTEST) {
+  const H = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({ name, value }));
+  assert.deepEqual(unsubOf(H({ "List-Unsubscribe": "<mailto:u@x.co?subject=bye>, <https://x.co/u?a=1>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }), ""),
+    { mailto: "mailto:u@x.co?subject=bye", link: "https://x.co/u?a=1", post: "https://x.co/u?a=1" });
+  assert.deepEqual(unsubOf([], '<a href="https://y.co/p?a=1&amp;b=2"><span>Unsubscribe</span></a>'), { link: "https://y.co/p?a=1&b=2" });
+  assert.equal(unsubOf([], '<a href="javascript:alert(1)">unsubscribe</a><a href="https://z.co">home</a>'), null);
   assert.deepEqual(parseFrom('"Lee, Ann" <Ann@X.com>'), { name: "Lee, Ann", email: "ann@x.com" });
   assert.deepEqual(parseFrom("bob@y.org"), { name: "bob", email: "bob@y.org" });
   assert.deepEqual(parseFrom("=?UTF-8?B?w4lsb2RpZQ==?= <e@z.fr>"), { name: "Élodie", email: "e@z.fr" });

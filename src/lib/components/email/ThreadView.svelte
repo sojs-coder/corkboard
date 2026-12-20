@@ -45,6 +45,52 @@
   }
 
   const last = $derived(messages?.at(-1));
+
+  // Unsubscribe: the newest message that says how. One-click POSTs go from this browser (no-cors:
+  // the request is sent, the answer can't be read), so the server never calls a sender's URL.
+  const unsub = $derived(messages?.findLast((m) => m.unsub)?.unsub ?? null);
+  let unsubbed = $state("");
+  async function unsubscribe() {
+    if (!unsub) return;
+    err = "";
+    try {
+      if (unsub.post) {
+        await fetch(unsub.post, { method: "POST", mode: "no-cors", body: new URLSearchParams({ "List-Unsubscribe": "One-Click" }) });
+        unsubbed = "Unsubscribed";
+      } else if (unsub.mailto) {
+        const u = new URL(unsub.mailto);
+        await send("POST", "/api/email/send", { account: acct.id, to: decodeURIComponent(u.pathname), cc: "",
+          subject: u.searchParams.get("subject") || "unsubscribe", body: u.searchParams.get("body") || "unsubscribe" });
+        unsubbed = "Unsubscribe email sent";
+      } else if (unsub.link) {
+        window.open(unsub.link, "_blank", "noopener,noreferrer");
+        unsubbed = "Opened the unsubscribe page";
+      }
+    } catch (e) {
+      err = (e as Error).message;
+    }
+  }
+
+  // A task from this thread: subject as title, the sender as person if known, the thread linked.
+  let tasked = $state("");
+  async function toTask() {
+    const first = messages?.[0], m = last;
+    if (!first || !m) return;
+    tasked = "…";
+    try {
+      const who = known.get(m.from.email.toLowerCase()) ?? known.get(m.from.email);
+      await send("POST", "/api/tasks", {
+        title: (first.subject || "(no subject)").slice(0, 300),
+        people: who ? [who] : [],
+        notes: `From ${fmtAddr(m.from)}, ${new Date(m.date).toLocaleString()}\n\n${m.text.trim().slice(0, 1500)}`,
+        attachments: [{ name: `Email: ${first.subject || "(no subject)"}`.slice(0, 300), url: `${location.origin}/email?open=${acct.id}:${id}` }],
+      });
+      tasked = "Task added";
+    } catch (e) {
+      tasked = "";
+      err = (e as Error).message;
+    }
+  }
   // Reply to whoever wrote last, or, if that was you, to whoever you wrote to.
   // Reply all adds everyone else on the last message (To and Cc), minus you.
   const me = (a: { email: string }) => a.email.toLowerCase() === acct.email.toLowerCase();
@@ -89,6 +135,9 @@
     <header>
       <h2>{messages[0]?.subject || "(no subject)"}</h2>
       <span class="acct" style:--c={acct.color}>{acct.email}</span>
+      <button class="btn" onclick={toTask} disabled={!!tasked} title="Make a task linked to this email">{tasked || "→ Task"}</button>
+      {#if unsub}<button class="btn" onclick={unsubscribe} disabled={!!unsubbed}
+        title={unsub.post ? "One-click unsubscribe" : unsub.mailto ? "Sends an unsubscribe email" : "Opens the unsubscribe page"}>{unsubbed || "Unsubscribe"}</button>{/if}
       <button class="btn" onclick={archive}>Archive</button>
     </header>
   {/if}
@@ -105,7 +154,7 @@
         {#if m.to.length || m.cc.length}
           <div class="to lbl">to {[...m.to, ...m.cc].map((a) => a.email).join(", ")}</div>
         {/if}
-        {#if m.html && (showHtml[m.id] || !m.text)}
+        {#if m.html && showHtml[m.id] !== false}
           <iframe title="Message" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc={srcdoc(m.html)}></iframe>
           <div class="tools">
             {#if !images}<button class="link" onclick={() => (images = true)}>Load images</button>{/if}
@@ -147,7 +196,7 @@
 
 <style>
   .tv { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-  header { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--rule); }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 18px; border-bottom: 1px solid var(--rule); }
   h2 { margin: 0; font-size: 16px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .acct { font: 10px var(--mono); color: var(--c); border: 1px solid var(--c); border-radius: 4px; padding: 1px 5px; white-space: nowrap; }
   .msgs { flex: 1; overflow: auto; }

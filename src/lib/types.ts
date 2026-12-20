@@ -1,7 +1,7 @@
 export type ItemKind = "note" | "card" | "photo" | "file" | "link" | "todo" | "contact";
 
 export const CONTACT_FIELDS = [
-  ["email", "Email", 254],
+  ["email", "Email", 500],
   ["phone", "Phone", 80],
   ["company", "Company", 120],
   ["role", "Role", 120],

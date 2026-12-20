@@ -70,6 +70,19 @@
     if (data.state === "ok") load();
   });
 
+  // Selection: checkboxes on rows, then one action for all of them.
+  const keyOf = (r: Row) => `${r.account}:${r.id}`;
+  let picked = $state<string[]>([]);
+  async function bulk(action: "read" | "unread" | "archive") {
+    const keys = new Set(picked);
+    const hit = rows.filter((r) => keys.has(keyOf(r)));
+    picked = [];
+    const res = await Promise.allSettled(hit.map((r) => send("POST", "/api/email/thread", { account: r.account, id: r.id, action })));
+    const ok = new Set(hit.filter((_, i) => res[i].status === "fulfilled").map(keyOf));
+    rows = action === "archive" ? rows.filter((r) => !ok.has(keyOf(r))) : rows.map((r) => (ok.has(keyOf(r)) ? { ...r, unread: action === "unread" } : r));
+    if (ok.size < hit.length) err = `${hit.length - ok.size} couldn't be changed.`;
+  }
+
   const openAcct = $derived(open ? accts.get(open.account) : undefined);
   const hasMore = $derived(Object.keys(tokens).length > 0);
 </script>
@@ -115,11 +128,21 @@
           <p class="err">{accts.get(e.account)?.email}: {e.error.slice(0, 160)}</p>
         {/each}
         {#if err}<p class="err">{err}</p>{/if}
+        {#if picked.length}
+          <div class="bulk">
+            <span class="lbl">{picked.length} selected</span>
+            <button class="btn" onclick={() => bulk("read")}>Mark read</button>
+            <button class="btn" onclick={() => bulk("unread")}>Unread</button>
+            <button class="btn" onclick={() => bulk("archive")}>Archive</button>
+            <button class="btn" onclick={() => (picked = picked.length === rows.length ? [] : rows.map(keyOf))}>{picked.length === rows.length ? "None" : "All"}</button>
+          </div>
+        {/if}
         {#each rows as r (r.account + r.id)}
           {@const a = accts.get(r.account)}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div class="row" class:unread={r.unread} class:on={open?.id === r.id && open?.account === r.account}
             style:--c={a?.color} onclick={() => { open = { account: r.account, id: r.id }; composing = false; }}>
+            <input type="checkbox" class="pick" aria-label="Select" bind:group={picked} value={keyOf(r)} onclick={(e) => e.stopPropagation()} />
             <span class="dot" aria-label={r.unread ? "Unread" : undefined}></span>
             <div class="main">
               <div class="top">
@@ -177,6 +200,9 @@
   .row { display: flex; gap: 8px; padding: 9px 14px 9px 8px; border-bottom: 1px solid var(--rule); border-left: 3px solid var(--c); cursor: pointer; }
   .row:hover { background: #f1f1ed; }
   .row.on { background: #e9e9e4; }
+  .pick { margin: 2px 0 0; flex: none; accent-color: var(--ink); }
+  .bulk { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 10px; background: var(--panel); border-bottom: 1px solid var(--rule); }
+  .bulk .lbl { margin-right: auto; }
   .dot { width: 6px; height: 6px; border-radius: 50%; margin-top: 6px; flex: none; }
   .unread .dot { background: #2f6fdf; }
   .main { min-width: 0; flex: 1; }

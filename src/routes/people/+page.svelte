@@ -1,5 +1,6 @@
 <script lang="ts">
   import { page } from "$app/state";
+  import { invalidateAll } from "$app/navigation";
   import Shell from "#lib/components/Shell.svelte";
   import Unavailable from "#lib/components/Unavailable.svelte";
   import Cell from "#lib/components/cells/Cell.svelte";
@@ -74,6 +75,11 @@
     return out;
   });
 
+  async function mergeDupes() {
+    if (!confirm(`Merge ${data.dupes} duplicate contact card${data.dupes === 1 ? "" : "s"}? Cards with the same name on one board become one, keeping every email, string and link.`)) return;
+    try { await send("POST", "/api/people/merge"); await invalidateAll(); } catch (e) { err = (e as Error).message; }
+  }
+
   async function setField(name: string, colId: string, v: FieldValue | null) {
     const k = contactKey(name);
     const cur = { ...(fields[k] ?? {}) };
@@ -104,6 +110,7 @@
   <header class="pagehead">
     <h1>People</h1>
     {#if err}<span class="err">{err}</span>{/if}
+    {#if !data.unavailable && data.dupes}<button class="btn" onclick={mergeDupes}>Merge {data.dupes} duplicate{data.dupes === 1 ? "" : "s"}</button>{/if}
     <ViewTools chips={CHIPS} label="Search people" />
   </header>
   {#if data.unavailable}

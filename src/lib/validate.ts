@@ -28,7 +28,7 @@ export function cleanContact(input: unknown): Contact | undefined {
   const contact = input as Record<string, unknown>;
   const custom = Array.isArray(contact.custom) ? contact.custom.slice(0, MAX_CONTACT_FIELDS) : [];
   return {
-    email: str(contact.email, 254)?.trim() ?? "",
+    email: str(contact.email, 500)?.trim() ?? "",
     phone: str(contact.phone, 80)?.trim() ?? "",
     company: str(contact.company, 120)?.trim() ?? "",
     role: str(contact.role, 120)?.trim() ?? "",

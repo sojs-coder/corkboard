@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { RequestHandler } from "./$types";
 import { accountAccess, boardStoreFor } from "#lib/access";
-import { people } from "#lib/accounts/contacts";
+import { people, syncContact } from "#lib/accounts/contacts";
+import { addEmails, contactKey } from "#lib/contacts";
 import { emptyContact, placeNew } from "#lib/mcp/board";
 import { isId } from "#lib/validate";
 
@@ -21,6 +22,12 @@ export const POST: RequestHandler = async ({ request: req }) => {
 
   const known = (await people(access.account.id)).find((p) => p.contact.email.toLowerCase().split(/[\s,;]+/).includes(email));
   if (known) return Response.json({ name: known.name, email, existed: true }, { headers: NO_STORE });
+  // Same name, new address: it's another email for that person, not a new card.
+  const same = (await people(access.account.id)).find((p) => contactKey(p.name) === contactKey(name));
+  if (same) {
+    await syncContact(access.account.id, same.name, { ...same.contact, email: addEmails(same.contact.email, email) });
+    return Response.json({ name: same.name, email, existed: true }, { headers: NO_STORE });
+  }
 
   const found = await boardStoreFor(access.account.id, b.board);
   if (!found) return fail(404, "Not found");

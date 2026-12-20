@@ -2,7 +2,7 @@ import { error, redirect } from "@sveltejs/kit";
 import type { PageServerLoad } from "./$types";
 import { currentAccount } from "#lib/access";
 import { accountsConfig } from "#lib/accounts/config";
-import { people } from "#lib/accounts/contacts";
+import { duplicateCount, people } from "#lib/accounts/contacts";
 import { accountsReady } from "#lib/accounts/db";
 import { itemRefs } from "#lib/accounts/itemRefs";
 import { listColumns, listTasks, peopleFields } from "#lib/accounts/sheets";
@@ -14,16 +14,18 @@ export const load: PageServerLoad = async () => {
   if (cfg.mode !== "on" || !(await accountsReady())) return { unavailable: true as const };
   const account = await currentAccount();
   if (!account) redirect(307, "/login");
-  const [list, columns, fields, tasks, items] = await Promise.all([
+  const [list, columns, fields, tasks, items, dupes] = await Promise.all([
     people(account.id),
     listColumns(account.id, "people"),
     peopleFields(account.id),
     listTasks(account.id),
     itemRefs(account.id),
+    duplicateCount(account.id),
   ]);
   return {
     unavailable: false as const,
     people: list,
+    dupes,
     columns,
     fields,
     // Only what the Open tasks column needs.

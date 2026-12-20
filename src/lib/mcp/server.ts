@@ -303,7 +303,7 @@ export function createBoardServer(scope: BoardScope): McpServer {
           .describe("To-dos only: the tasks in order. Leave out for an empty list"),
         url: z.string().max(2000).optional().describe("Links only: the web address, https:// or http://"),
         contact: z.object({
-          email: z.string().max(254).optional(),
+          email: z.string().max(500).optional(),
           phone: z.string().max(80).optional(),
           company: z.string().max(120).optional(),
           role: z.string().max(120).optional(),
@@ -376,7 +376,7 @@ export function createBoardServer(scope: BoardScope): McpServer {
         id: ID,
         text: z.string().max(5000).optional().describe("New full text, title, label, or contact name"),
         contact: z.object({
-          email: z.string().max(254).optional(),
+          email: z.string().max(500).optional(),
           phone: z.string().max(80).optional(),
           company: z.string().max(120).optional(),
           role: z.string().max(120).optional(),
