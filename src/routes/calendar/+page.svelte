@@ -26,11 +26,15 @@
   const pad = (n: number) => String(n).padStart(2, "0");
 
   let view = $state<"week" | "month">("week");
+  // Phones show three days from the anchor instead of a Monday-to-Sunday week.
+  let narrow = $state(false);
+  let showCals = $state(false);
+  const span = $derived(narrow ? 3 : 7);
   let anchor = $state(midnight(new Date()));
   let now = $state(new Date());
 
   const range = $derived.by(() => {
-    if (view === "week") { const from = monday(anchor); return { from, to: addDays(from, 7), days: Array.from({ length: 7 }, (_, i) => addDays(from, i)) }; }
+    if (view === "week") { const from = narrow ? anchor : monday(anchor); return { from, to: addDays(from, span), days: Array.from({ length: span }, (_, i) => addDays(from, i)) }; }
     const from = monday(new Date(anchor.getFullYear(), anchor.getMonth(), 1));
     return { from, to: addDays(from, 42), days: Array.from({ length: 42 }, (_, i) => addDays(from, i)) };
   });
@@ -41,7 +45,7 @@
     const right = b.toLocaleDateString([], a.getMonth() === b.getMonth() ? { day: "numeric" } : { month: "short", day: "numeric" });
     return `${left} – ${right}, ${b.getFullYear()}`;
   });
-  const step = (n: number) => (anchor = view === "week" ? addDays(anchor, 7 * n) : new Date(anchor.getFullYear(), anchor.getMonth() + n, 1));
+  const step = (n: number) => (anchor = view === "week" ? addDays(anchor, span * n) : new Date(anchor.getFullYear(), anchor.getMonth() + n, 1));
 
   // ---- events ----
   let cal = $state<{ calendars: CalendarInfo[]; events: CalEvent[]; errors: string[] }>({ calendars: [], events: [], errors: [] });
@@ -204,6 +208,10 @@
 
   let scroller = $state<HTMLDivElement | null>(null);
   onMount(() => {
+    const mq = matchMedia("(max-width: 720px)");
+    const fit = () => (narrow = mq.matches);
+    fit();
+    mq.addEventListener("change", fit);
     const t = setInterval(() => (now = new Date()), 60_000);
     tick().then(() => scroller?.scrollTo({ top: HOUR * 7.5 }));
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { selected = null; draft = null; } };
@@ -231,10 +239,10 @@
   <Unavailable />
 {:else}
   <Shell>
-    <header class="pagehead">
+    <header class="pagehead calhead">
       <h1>Calendar</h1>
       <span class="range">{title}</span>
-      <div class="hdr-tools">
+      <div class="hdr-tools caltools">
         {#if loading}<span class="lbl">loading</span>{/if}
         <button class="btn" onclick={() => step(-1)} aria-label="Previous">‹</button>
         <button class="btn" onclick={() => (anchor = midnight(new Date()))}>Today</button>
@@ -244,8 +252,9 @@
           <button class:on={view === "month"} onclick={() => (view = "month")}>Month</button>
         </div>
         {#if data.accounts.length}
-          <button class="btn" disabled={syncing} onclick={sync}>{syncing ? "Syncing" : "Sync"}</button>
-          <button class="btn dark" disabled={!writable.length} onclick={() => openAdd(view === "week" && ymd(range.from) <= today && today < ymd(range.to) ? new Date() : range.from, 9 * 60)}>+ Event</button>
+          <button class="btn calbtn" class:on={showCals} aria-expanded={showCals} onclick={() => (showCals = !showCals)} title="Calendars">Cals</button>
+          <button class="btn" disabled={syncing} onclick={sync} title="Sync">{narrow ? "⟳" : syncing ? "Syncing" : "Sync"}</button>
+          <button class="btn dark" disabled={!writable.length} title="New event" onclick={() => openAdd(view === "week" && ymd(range.from) <= today && today < ymd(range.to) ? new Date() : range.from, 9 * 60)}>{narrow ? "+" : "+ Event"}</button>
         {/if}
       </div>
     </header>
@@ -255,7 +264,7 @@
     {:else if !data.accounts.length}
       <div class="bar">No Google account connected. <a href="/api/google/connect">Connect Google</a></div>
     {:else}
-      <div class="bar legend">
+      <div class="bar legend" class:open={showCals}>
         {#each cal.calendars as c (c.key)}
           <button class="cal" class:off={hidden.includes(c.key)} title={c.email}
             onclick={() => (hidden = hidden.includes(c.key) ? hidden.filter((k) => k !== c.key) : [...hidden, c.key])}>
@@ -269,7 +278,7 @@
     <div class="pagebody">
       {#if view === "week"}
         <div class="week">
-          <div class="row head">
+          <div class="row head" style:--n={span}>
             <div class="gutter"></div>
             {#each range.days as d (ymd(d))}
               <div class="dayhead" class:today={ymd(d) === today}>
@@ -277,14 +286,14 @@
               </div>
             {/each}
           </div>
-          <div class="row alldays">
+          <div class="row alldays" style:--n={span}>
             <div class="gutter lbl">all day</div>
             {#each range.days as d (ymd(d))}
               <div class="allday">{#each dayItems(d, true) as it, i (i)}{@render chip(it)}{/each}</div>
             {/each}
           </div>
           <div class="scroll" bind:this={scroller}>
-            <div class="row grid" style:height="{HOUR * 24}px">
+            <div class="row grid" style:--n={span} style:height="{HOUR * 24}px">
               <div class="gutter hours">
                 {#each Array.from({ length: 23 }, (_, h) => h + 1) as h (h)}
                   <span style:top="{h * HOUR}px">{new Date(2000, 0, 1, h).toLocaleTimeString([], { hour: "numeric" })}</span>
@@ -404,7 +413,8 @@
 
   .pagebody { display: flex; flex-direction: column; }
   .week { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-  .row { display: grid; grid-template-columns: 56px repeat(7, 1fr); }
+  .row { display: grid; grid-template-columns: 56px repeat(var(--n, 7), minmax(0, 1fr)); }
+  .calbtn { display: none; }
   .head { border-bottom: 1px solid var(--rule); }
   .gutter { font-size: 10px; }
   .dayhead { padding: 6px 8px; display: flex; gap: 6px; align-items: baseline; border-left: 1px solid var(--rule); }
@@ -475,7 +485,21 @@
     .seg button { min-height: 38px; }
     .bar { padding: 7px 12px; }
     .cal { min-height: 32px; }
-    .week, .month { min-width: 640px; }
+    .calhead { flex-wrap: wrap; row-gap: 8px; }
+    .calhead h1 { font-size: 17px; }
+    .caltools { width: 100%; margin-left: 0; flex-wrap: nowrap; gap: 6px; }
+    .caltools .btn { padding: 0 10px; min-width: 40px; }
+    .caltools .seg { margin-left: auto; }
+    .calbtn { display: inline-flex; align-items: center; }
+    .calbtn.on { background: var(--ink); color: #fff; }
+    .legend { display: none; }
+    .legend.open { display: flex; }
+    .row { grid-template-columns: 40px repeat(var(--n, 7), minmax(0, 1fr)); }
+    .dayhead { padding: 6px 4px; }
+    .allday { max-height: 72px; }
+    .month { min-height: 420px; }
+    .month .chip { font-size: 9px; padding: 0 3px; }
+    .month .chip .t { display: none; }
     .side { position: fixed; top: auto; left: 0; right: 0; bottom: 0; width: auto; max-height: 75dvh; z-index: 40; border-left: 0; border-top: 1px solid var(--ink);
       box-shadow: 0 -10px 40px #0003; padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
     .side input, .side select { font-size: 16px; }
