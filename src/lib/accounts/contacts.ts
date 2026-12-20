@@ -153,6 +153,17 @@ export async function mergePeople(accountId: string, names: string[], keep: stri
     const fields = Object.assign({}, ...f.rows.sort((a, b) => Number(a.person_key === keepKey) - Number(b.person_key === keepKey)).map((x) => x.fields));
     if (Object.keys(fields).length)
       await client.query(`insert into cb_people_fields (account_id, person_key, fields) values ($1, $2, $3::jsonb)`, [accountId, keepKey, JSON.stringify(fields)]);
+    // "Person" columns hold a name: point them at the kept one, on tasks, People and board rows.
+    const cols = await client.query<{ id: string }>(
+      `select c.id from cb_columns c where c.type = 'contact' and ((c.scope in ('tasks', 'people') and c.account_id = $1)
+         or c.scope in (select 'board:' || board_id from cb_board_members where account_id = $1))`, [accountId]);
+    const norm = (e: string) => String.raw`lower(btrim(regexp_replace(${e}, '\s+', ' ', 'g')))`;
+    for (const { id } of cols.rows) {
+      await client.query(`update cb_tasks set fields = jsonb_set(fields, array[$3], to_jsonb($4::text)) where account_id = $1 and ${norm("fields->>$3")} = any($2)`, [accountId, keys, id, name]);
+      await client.query(`update cb_people_fields set fields = jsonb_set(fields, array[$3], to_jsonb($4::text)) where account_id = $1 and ${norm("fields->>$3")} = any($2)`, [accountId, keys, id, name]);
+      await client.query(`update cb_items i set data = jsonb_set(i.data, array['f', $3], to_jsonb($4::text)) from cb_board_members m
+        where m.board_id = i.board_id and m.account_id = $1 and ${norm("i.data->'f'->>$3")} = any($2)`, [accountId, keys, id, name]);
+    }
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
