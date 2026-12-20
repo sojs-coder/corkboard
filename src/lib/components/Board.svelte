@@ -1467,6 +1467,7 @@
     .seg { margin-left: 0; }
     .seg button { min-height: 40px; padding: 0 10px; }
     .seg button.split { display: none; }
+    .seg button.split.on + button { background: var(--ink); color: #fff; }
     .ftog { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; }
     .ftog.on { background: var(--ink); color: #fff; }
     .vwrap { display: none; }
