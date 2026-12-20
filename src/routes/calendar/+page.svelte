@@ -72,6 +72,17 @@
   });
 
   const calByKey = $derived(new Map(cal.calendars.map((c) => [c.key, c])));
+  // Shared calendars (holidays) appear once per account; list them once and toggle them together.
+  const legend = $derived.by(() => {
+    const m = new Map<string, { name: string; color: string; email: string; keys: string[] }>();
+    for (const c of cal.calendars) {
+      const k = c.name === c.email ? c.key : c.name;
+      const g = m.get(k);
+      if (g) g.keys.push(c.key);
+      else m.set(k, { name: c.name, color: c.color, email: c.email, keys: [c.key] });
+    }
+    return [...m.values()];
+  });
   const colorOf = (ev: CalEvent) => calByKey.get(ev.calendarKey)?.color ?? "#9bc7ff";
   const shown = $derived(cal.events.filter((e) => !hidden.includes(e.calendarKey)));
 
@@ -265,9 +276,10 @@
       <div class="bar">No Google account connected. <a href="/api/google/connect">Connect Google</a></div>
     {:else}
       <div class="bar legend" class:open={showCals}>
-        {#each cal.calendars as c (c.key)}
-          <button class="cal" class:off={hidden.includes(c.key)} title={c.email}
-            onclick={() => (hidden = hidden.includes(c.key) ? hidden.filter((k) => k !== c.key) : [...hidden, c.key])}>
+        {#each legend as c (c.keys[0])}
+          {@const off = c.keys.every((k) => hidden.includes(k))}
+          <button class="cal" class:off title={c.email}
+            onclick={() => (hidden = off ? hidden.filter((k) => !c.keys.includes(k)) : [...new Set([...hidden, ...c.keys])])}>
             <i style:background={c.color}></i>{c.name}
           </button>
         {/each}
