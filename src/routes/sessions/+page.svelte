@@ -118,16 +118,17 @@
     {/each}
 
     <h2 class="lbl">Routines</h2>
+    <p class="hint-r">Optional. Link a board to a Claude Code routine with an API trigger, and ▶ Start on that board's GitHub-issue tasks opens a cloud session on the issue. Paste the routine's fire URL and token; leave a board blank to skip it.</p>
     <table class="routines">
       <thead><tr><th>Board</th><th>Repo</th><th>Fire URL</th><th>Token</th><th></th></tr></thead>
       <tbody>
         {#each data.routines as b (b.boardId)}
           {@const d = drafts[b.boardId]}
           {#if d}<tr>
-            <td>{b.boardName}</td>
-            <td><input bind:value={d.repo} placeholder="owner/repo" aria-label="Repo" /></td>
-            <td><input class="url" bind:value={d.fireUrl} placeholder="https://api.anthropic.com/v1/claude_code/routines/…/fire" aria-label="Fire URL" /></td>
-            <td><input type="password" autocomplete="off" bind:value={d.token} placeholder={b.hasToken ? "saved" : "token"} aria-label="Token" /></td>
+            <td class="bname">{b.boardName}</td>
+            <td data-l="Repo"><input bind:value={d.repo} placeholder="owner/repo" aria-label="Repo" /></td>
+            <td data-l="Fire URL"><input class="url" bind:value={d.fireUrl} placeholder="https://api.anthropic.com/v1/claude_code/routines/…/fire" aria-label="Fire URL" /></td>
+            <td data-l="Token"><input type="password" autocomplete="off" bind:value={d.token} placeholder={b.hasToken ? "saved" : "token"} aria-label="Token" /></td>
             <td class="acts">
               <button class="btn" onclick={() => save(b.boardId)}>Save</button>
               {#if b.repo}<button class="btn" onclick={() => remove(b.boardId)}>Remove</button>{/if}
@@ -157,5 +158,16 @@
   a { color: inherit; }
   .routines input { font: 12px var(--mono); border: 1px solid #ccc; border-radius: 4px; padding: 3px 6px; width: 140px; background: none; color: var(--ink); }
   .routines input.url { width: 100%; min-width: 280px; }
+  .hint-r { margin: 0 0 8px; font-size: 12px; color: #666; max-width: 640px; }
+  /* Phones: each board's routine is a small stacked form. */
+  @media (max-width: 720px) {
+    .pagebody { padding: 4px 12px 40px; }
+    .routines thead { display: none; }
+    .routines tr { display: grid; gap: 6px; padding: 10px 0; border-bottom: 1px solid #ddd; }
+    .routines td { display: block; border: 0; padding: 0; white-space: normal; position: static; }
+    .routines td.bname { font-weight: 600; }
+    .routines td[data-l]::before { content: attr(data-l); display: block; font: 10px var(--mono); text-transform: uppercase; color: #888; margin-bottom: 2px; }
+    .routines input, .routines input.url { width: 100%; min-width: 0; font-size: 16px; padding: 8px; }
+  }
   .routines td.acts { display: flex; gap: 6px; align-items: center; }
 </style>
