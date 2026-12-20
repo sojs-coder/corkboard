@@ -1443,14 +1443,14 @@ tr:hover .sh-x { visibility: visible; }
   /* The name column stays put while the rest scrolls sideways: the first column on People,
      the title after the status bullet on Tasks, and the item (with Kind hidden) on board sheets. */
   .sh tr > :first-child,
-  .sh:has(.sh-bullet) tr:not(.sh-group) > :nth-child(2),
+  .sh:is(:has(.sh-bullet), :has(td.pk)) tr:not(.sh-group) > :nth-child(2),
   .sh:has(td.sh-kind) tr > :nth-child(2) { position: sticky; left: 0; z-index: 1; background: var(--panel); box-shadow: inset -1px 0 var(--rule); }
-  .sh:has(.sh-bullet) tr > :first-child { width: 36px; min-width: 36px; max-width: 36px; box-sizing: border-box; padding-left: 8px; padding-right: 8px; overflow: hidden; box-shadow: none; }
-  .sh:has(.sh-bullet) tr:not(.sh-group) > :nth-child(2) { left: 36px; }
+  .sh:is(:has(.sh-bullet), :has(td.pk)) tr > :first-child { width: 36px; min-width: 36px; max-width: 36px; box-sizing: border-box; padding-left: 8px; padding-right: 8px; overflow: hidden; box-shadow: none; }
+  .sh:is(:has(.sh-bullet), :has(td.pk)) tr:not(.sh-group) > :nth-child(2) { left: 36px; }
   .sh:has(td.sh-kind) tr > :first-child { display: none; }
   .sh th { z-index: 2; }
   .sh thead tr > :first-child,
-  .sh:has(.sh-bullet) thead tr > :nth-child(2),
+  .sh:is(:has(.sh-bullet), :has(td.pk)) thead tr > :nth-child(2),
   .sh:has(td.sh-kind) thead tr > :nth-child(2) { z-index: 3; }
   .sh tr.sh-row:hover > td { background: #f2f2ee; }
   .sh tr.sh-row.sh-sel > td, .sh tr.sh-row.sh-sel:hover > td { background: #fbffe6; }

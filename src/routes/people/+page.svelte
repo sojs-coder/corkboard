@@ -75,6 +75,19 @@
     return out;
   });
 
+  // Pick people, choose the name that stays, merge.
+  let picked = $state<string[]>([]);
+  let keep = $state("");
+  $effect(() => { if (!picked.includes(keep)) keep = picked[0] ?? ""; });
+  async function mergePicked() {
+    if (!confirm(`Merge ${picked.join(", ")} into "${keep}"? Their cards, emails, tasks and column values all go to ${keep}.`)) return;
+    try {
+      await send("POST", "/api/people/merge", { names: picked, keep });
+      picked = [];
+      await invalidateAll();
+    } catch (e) { err = (e as Error).message; }
+  }
+
   async function mergeDupes() {
     if (!confirm(`Merge ${data.dupes} duplicate contact card${data.dupes === 1 ? "" : "s"}? Cards with the same name on one board become one, keeping every email, string and link.`)) return;
     try { await send("POST", "/api/people/merge"); await invalidateAll(); } catch (e) { err = (e as Error).message; }
@@ -111,6 +124,14 @@
     <h1>People</h1>
     {#if err}<span class="err">{err}</span>{/if}
     {#if !data.unavailable && data.dupes}<button class="btn" onclick={mergeDupes}>Merge {data.dupes} duplicate{data.dupes === 1 ? "" : "s"}</button>{/if}
+    {#if picked.length > 1}
+      <span class="mergebar">
+        Merge {picked.length} into
+        <select bind:value={keep} aria-label="Name to keep">{#each picked as n (n)}<option value={n}>{n}</option>{/each}</select>
+        <button class="btn dark" onclick={mergePicked}>Merge</button>
+        <button class="btn" onclick={() => (picked = [])}>Cancel</button>
+      </span>
+    {/if}
     <ViewTools chips={CHIPS} label="Search people" />
   </header>
   {#if data.unavailable}
@@ -120,6 +141,7 @@
       <table class="sh">
         <thead>
           <tr>
+            <th class="pk"></th>
             <th><SortBtn key="name" label="Name" /></th>
             {#each columns as c (c.id)}<th><ColumnHead col={c} onchanged={(n) => onColumn(c.id, n)} /><SortBtn key={c.id} /></th>{/each}
             <th class="sh-w"><AddColumn scope="people" oncreated={(c) => (columns = [...columns, c])} /></th>
@@ -135,6 +157,7 @@
             {@const own = fields[contactKey(p.name)] ?? {}}
             {@const open = openTasks.get(contactKey(p.name)) ?? []}
             <tr class="sh-row">
+              <td class="pk"><input type="checkbox" bind:group={picked} value={p.name} aria-label="Select {p.name}" /></td>
               <td class="name">
                 {#if p.boards[0]}<a href="/b/{encodeURIComponent(p.boards[0].id)}?item={encodeURIComponent(p.boards[0].itemId)}">{p.name}</a>{:else}{p.name}{/if}
               </td>
@@ -167,6 +190,9 @@
 </Shell>
 
 <style>
+  .pk { width: 28px; padding-right: 0; }
+  .mergebar { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
+  .mergebar select { font: inherit; padding: 4px 6px; border: 1px solid var(--rule); border-radius: 4px; background: none; max-width: 180px; }
   .err { color: #c4302b; font: 11px var(--mono); }
   td { white-space: nowrap; }
   td.cf { white-space: normal; }

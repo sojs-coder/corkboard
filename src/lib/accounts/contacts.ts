@@ -120,3 +120,46 @@ export async function mergeDuplicates(accountId: string): Promise<number> {
   }
   return removed;
 }
+
+/**
+ * Several people become one, named `keep`: every contact card is renamed and
+ * given the merged details (all emails kept), tasks point at the kept name,
+ * People-sheet values combine (the kept person's win), then same-board copies
+ * collapse via mergeDuplicates. False if fewer than two of the names exist.
+ */
+export async function mergePeople(accountId: string, names: string[], keep: string): Promise<boolean> {
+  const keys = [...new Set(names.map(contactKey))].filter(Boolean);
+  const keepKey = contactKey(keep);
+  if (keys.length < 2 || !keys.includes(keepKey)) return false;
+  const r = await pool().query<{ data: Item }>(`select i.data ${MINE} and ${KEY} = any($2) order by (${KEY} = $3) desc, i.updated_at desc`, [accountId, keys, keepKey]);
+  if (new Set(r.rows.map((x) => contactKey(x.data.text))).size < 2) return false;
+  const name = r.rows[0].data.text.trim();
+  const contact = mergeContacts(r.rows.map((x) => x.data.contact));
+  const client = await pool().connect();
+  try {
+    await client.query("begin");
+    await client.query(
+      `update cb_items i set data = i.data || jsonb_build_object('text', $3::text, 'contact', $4::jsonb, 'updatedAt', $5::text), updated_at = now()
+       from cb_board_members m where m.board_id = i.board_id and m.account_id = $1 and i.data->>'kind' = 'contact' and ${KEY} = any($2)`,
+      [accountId, keys, name, JSON.stringify(contact), new Date().toISOString()]);
+    const t = await client.query<{ id: string; people: string[] }>(`select id, people from cb_tasks where account_id = $1 and jsonb_array_length(people) > 0`, [accountId]);
+    for (const x of t.rows) {
+      if (!x.people.some((p) => keys.includes(contactKey(p)))) continue;
+      const people = [...new Set(x.people.map((p) => (keys.includes(contactKey(p)) ? name : p)))];
+      await client.query(`update cb_tasks set people = $2::jsonb, updated_at = now() where id = $1`, [x.id, JSON.stringify(people)]);
+    }
+    const f = await client.query<{ person_key: string; fields: Record<string, unknown> }>(
+      `delete from cb_people_fields where account_id = $1 and person_key = any($2) returning person_key, fields`, [accountId, keys]);
+    const fields = Object.assign({}, ...f.rows.sort((a, b) => Number(a.person_key === keepKey) - Number(b.person_key === keepKey)).map((x) => x.fields));
+    if (Object.keys(fields).length)
+      await client.query(`insert into cb_people_fields (account_id, person_key, fields) values ($1, $2, $3::jsonb)`, [accountId, keepKey, JSON.stringify(fields)]);
+    await client.query("commit");
+  } catch (e) {
+    await client.query("rollback");
+    throw e;
+  } finally {
+    client.release();
+  }
+  await mergeDuplicates(accountId);
+  return true;
+}
