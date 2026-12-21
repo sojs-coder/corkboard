@@ -39,6 +39,10 @@ export interface TaskGithub {
   ci?: "passing" | "failing" | "running";
   review?: string;
   url?: string;
+  /** Hash of the GitHub description last copied into notes: notes that no longer match were edited here and are left alone. */
+  bodyHash?: string;
+  /** Pins the sync put in each account's "Linked PRs" column, so links added or removed by hand stay that way. */
+  links?: Record<string, string[]>;
 }
 
 /** The Google Tasks copy of a task, for two-way sync. */

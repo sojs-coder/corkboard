@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Task, TaskGithub } from "../sheets";
 import { ciOf, FIRE_URL, firePrompt, fireResult, pickPr, reviewOf, type GhCheckRun, type GhCombined, type GhPull, type GhReview } from "../codeSessions";
-import { cleanTargets, githubToken, headers } from "./github";
+import { bodyHash, cleanTargets, githubToken, headers } from "./github";
 import { canStoreTokens, seal, unseal } from "./secrets";
 import { getTask, updateTask } from "./sheets";
 import { afterTaskChange } from "./taskHooks";
@@ -74,12 +74,14 @@ export async function startTask(accountId: string, taskId: string): Promise<Task
   const token = unseal(routine.token);
   if (!token || !FIRE_URL.test(routine.fire_url)) return { status: 400, error: "The routine's token can't be read. Paste it again." };
 
+  // Notes that are just the issue's description aren't repeated: the session reads the issue.
+  const notes = g.bodyHash && bodyHash(task.notes) === g.bodyHash ? "" : task.notes;
   let res: Response;
   try {
     res = await fetch(routine.fire_url, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "anthropic-version": "2026-10-21", "Content-Type": "application/json" },
-      body: JSON.stringify({ text: firePrompt(g.repo, g.issue, task.title, routine.prompt, task.notes) }),
+      body: JSON.stringify({ text: firePrompt(g.repo, g.issue, task.title, routine.prompt, notes) }),
       signal: AbortSignal.timeout(20_000),
       redirect: "error",
     });
@@ -140,6 +142,8 @@ export async function refreshTaskGithub(accountId: string, task: Task): Promise<
     const issue = await gh<{ state: "open" | "closed"; html_url: string }>(token, `/repos/${g.repo}/issues/${g.issue}`);
     next = { repo: g.repo, issue: g.issue, ...(issue ? { state: issue.state, url: issue.html_url } : { url: g.url }) };
   }
+  next.bodyHash = g.bodyHash;
+  next.links = g.links;
   for (const k of Object.keys(next) as (keyof TaskGithub)[]) if (next[k] === undefined) delete next[k];
   if (JSON.stringify(next) === JSON.stringify(g)) return task;
   return (await updateTask(accountId, task.id, { github: next })) ?? task;

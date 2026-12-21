@@ -3,6 +3,7 @@ import type { Item } from "../types";
 import type { Task } from "../sheets";
 import { placeNew } from "../mcp/board";
 import { BoardDbStore } from "../store/account";
+import { MAX_TEXT } from "../validate";
 import { cleanBoardName } from "./boards";
 import { newId } from "./core.mjs";
 import { pool } from "./db";
@@ -13,7 +14,7 @@ import { getTask } from "./sheets";
 
 /** The task's card on its board has a fixed id, so opening the board can refresh it. */
 const cardId = (taskId: string) => `task-${taskId}`.slice(0, 64);
-const cardText = (t: Task) => (t.notes.trim() ? `${t.title}\n${t.notes}` : t.title);
+const cardText = (t: Task) => (t.notes.trim() ? `${t.title}\n${t.notes}` : t.title).slice(0, MAX_TEXT);
 
 export type TaskBoardInfo = { taskId: string; parentId: string | null; parentName: string | null; startable: boolean };
 
@@ -87,7 +88,7 @@ async function seed(boardId: string, task: Task) {
   const card = await put({ ...placeNew(board, cardId(task.id), { kind: "card", text: cardText(task) }), x: 0, y: 0, w: 300, h: 220 });
   const around: Item[] = [];
   const g = task.github;
-  if (g?.issue) around.push(await put({ ...placeNew(board, randomUUID(), { kind: "link", text: `#${g.issue} ${task.title}\nhttps://github.com/${g.repo}/issues/${g.issue}` }), x: -380, y: -40 }));
+  if (g?.issue) around.push(await put({ ...placeNew(board, randomUUID(), { kind: "link", text: `#${g.issue} ${task.title.replace(/^#\d+\s+/, "")}\nhttps://github.com/${g.repo}/issues/${g.issue}` }), x: -380, y: -40 }));
   if (g?.pr) around.push(await put({ ...placeNew(board, randomUUID(), { kind: "link", text: `PR #${g.pr}\n${g.url ?? `https://github.com/${g.repo}/pull/${g.pr}`}` }), x: -380, y: 170 }));
   around.push(await put({ ...placeNew(board, randomUUID(), { kind: "card", text: "Sessions" }), kind: "sessions", x: 380, y: -40, w: 280, h: 220, pin: "yellow" }));
   for (const it of around) await store.putLink({ id: randomUUID(), from: card.id, to: it.id, color: "red" });

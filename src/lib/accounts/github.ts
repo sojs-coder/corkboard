@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { canStoreTokens, seal, unseal } from "./secrets";
 export { canStoreTokens };
 import type { BoardStore } from "../store/types";
@@ -6,7 +6,9 @@ import type { Item } from "../types";
 import { placeNew } from "../mcp/board";
 import { BoardDbStore } from "../store/account";
 import { pool } from "./db";
-import { createTask, listTasks, updateTask } from "./sheets";
+import { createTask, listTasks, updateTask, type TaskInput } from "./sheets";
+import { afterTaskChange } from "./taskHooks";
+import { MAX_NOTES, type Task } from "../sheets";
 
 /**
  * GitHub sync. Each board lists repos ("owner/repo": every open issue and
@@ -86,8 +88,22 @@ export const headers = (token: string) => ({
   "User-Agent": "corkboard",
 });
 
-type Found = { url: string; title: string; number: number; draft?: boolean };
+type Found = { url: string; title: string; number: number; draft?: boolean; body: string };
 export type SyncResult = { added: number; updated: number; closed: number; warnings: string[] };
+
+type Issue = { itemId: string; repo: string; pr: boolean; n: number; title: string; url: string; draft?: boolean; body: string };
+
+const refKey = (repo: string, n: number | string) => `${repo.toLowerCase()}#${n}`;
+/** A description as notes: no template comments, plain newlines, within the notes limit. */
+const cleanBody = (b: string | null | undefined) => (b ?? "").replace(/\r\n?/g, "\n").replace(/<!--[\s\S]*?-->/g, "").trim().slice(0, MAX_NOTES).trim();
+export const bodyHash = (s: string) => createHash("sha256").update(s.trim()).digest("base64url").slice(0, 16);
+
+/** Issues and PRs a text mentions (#12, owner/repo#12 or a GitHub URL) as "owner/repo#n"; closing: only "Closes #12" and the like. */
+function mentions(text: string, repo: string, closing = false): string[] {
+  const ref = String.raw`(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)|([\w.-]+\/[\w.-]+)?#(\d+))\b`;
+  const re = new RegExp((closing ? String.raw`\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+` : String.raw`(?<![\w/&.-])`) + ref, "gi");
+  return [...new Set([...text.matchAll(re)].map((m) => refKey(m[1] ?? m[3] ?? repo, m[2] ?? m[4])))];
+}
 
 const linkText = (f: Found) => `#${f.number} ${f.title}\n${f.url}`;
 
@@ -126,8 +142,8 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
         if (!warnings.includes(t)) warnings.push(t);
         continue;
       }
-      for (const it of ((await res.json()) as { items?: { html_url: string; title: string; number: number; draft?: boolean }[] }).items ?? [])
-        found.set(it.html_url.toLowerCase(), { url: it.html_url, title: it.title, number: it.number, draft: it.draft });
+      for (const it of ((await res.json()) as { items?: { html_url: string; title: string; number: number; draft?: boolean; body?: string | null }[] }).items ?? [])
+        found.set(it.html_url.toLowerCase(), { url: it.html_url, title: it.title, number: it.number, draft: it.draft, body: cleanBody(it.body) });
     }
   }
 
@@ -169,16 +185,24 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
       const m = url ? /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)$/i.exec(url) : null;
       const f = m && found.get(url!.toLowerCase());
       if (!f) return [];
-      return [{ itemId: i.id, repo: `${m[1]}/${m[2]}`, pr: m[3].toLowerCase() === "pull", n: Number(m[4]), title: f.title, url: url!, draft: f.draft }];
+      return [{ itemId: i.id, repo: `${m[1]}/${m[2]}`, pr: m[3].toLowerCase() === "pull", n: Number(m[4]), title: f.title, url: url!, draft: f.draft, body: f.body }];
     });
-    await ensureIssueTasks(accountId, boardId, issues);
+    const tasks = await ensureIssueTasks(accountId, boardId, issues);
+    // Every GitHub pin on the board, closed ones too, by "owner/repo#n".
+    const pins = new Map<string, string>();
+    for (const i of board.items) {
+      const url = i.kind === "link" ? /https:\/\/github\.com\/\S+/i.exec(i.text)?.[0] : undefined;
+      const m = url ? ISSUE_URL.exec(url) : null;
+      if (m) pins.set(refKey(`${m[1]}/${m[2]}`, m[3]), i.id);
+    }
+    await describeAndLink(accountId, tasks, issues, pins);
   }
   return { added, updated, closed, warnings };
 }
 
 /** One task per pinned open issue or PR: reuses a board task already tracking it (attaching the pin), else makes one. */
-async function ensureIssueTasks(accountId: string, boardId: string, issues: { itemId: string; repo: string; pr: boolean; n: number; title: string; url: string; draft?: boolean }[]) {
-  if (!issues.length) return;
+async function ensureIssueTasks(accountId: string, boardId: string, issues: Issue[]): Promise<Task[]> {
+  if (!issues.length) return [];
   const tasks = await listTasks(accountId, { boardId });
   for (const it of issues) {
     const ex = tasks.find((t) => (it.pr ? t.github?.pr : t.github?.issue) === it.n && t.github!.repo.toLowerCase() === it.repo.toLowerCase());
@@ -189,8 +213,63 @@ async function ensureIssueTasks(accountId: string, boardId: string, issues: { it
     } else if (!ex.itemId) {
       await updateTask(accountId, ex.id, { itemId: it.itemId });
     } else if (it.pr && ex.github && ex.github.draft !== !!it.draft) {
-      await updateTask(accountId, ex.id, { github: { ...ex.github, draft: !!it.draft } });
+      ex.github = { ...ex.github, draft: !!it.draft };
+      await updateTask(accountId, ex.id, { github: ex.github });
     }
+  }
+  return tasks;
+}
+
+/** A task's description from GitHub, and links to the issues behind the PRs it mentions. */
+async function describeAndLink(accountId: string, tasks: Task[], issues: Issue[], pins: Map<string, string>) {
+  // The issue behind a PR: the one its task tracks, else the one its description closes. Else the PR itself.
+  const issueOf = new Map<string, string>();
+  for (const it of issues) {
+    const closes = it.pr ? mentions(it.body, it.repo, true)[0] : undefined;
+    if (closes) issueOf.set(refKey(it.repo, it.n), closes);
+  }
+  for (const t of tasks) if (t.github?.pr && t.github.issue) issueOf.set(refKey(t.github.repo, t.github.pr), refKey(t.github.repo, t.github.issue));
+  const pinOf = (ref: string) => pins.get(issueOf.get(ref) ?? "") ?? pins.get(ref);
+
+  const col = `gh-links-${accountId}`; // a fixed id, so renaming the column doesn't make a second one
+  for (const t of tasks) {
+    const g = t.github;
+    if (!g) continue;
+    const own = [g.pr, g.issue].flatMap((n) => (n ? [refKey(g.repo, n)] : []));
+    // A task can track an issue and its PR: the PR's description wins, both count for mentions.
+    const src = own.flatMap((k) => issues.filter((i) => refKey(i.repo, i.n) === k));
+    if (!src.length) continue;
+    const patch: TaskInput = {};
+    let next = g;
+
+    const body = src.find((i) => i.body)?.body ?? "";
+    const hash = bodyHash(body);
+    if (hash !== g.bodyHash && (g.bodyHash ? bodyHash(t.notes) === g.bodyHash : !t.notes.trim())) {
+      if (body !== t.notes) patch.notes = body;
+      next = { ...next, bodyHash: hash };
+    }
+
+    const mine = new Set(own.map((k) => pins.get(k)));
+    const want = [...new Set(src.flatMap((i) => mentions(`${i.title}\n${i.body}`, i.repo)).map(pinOf))].filter((id): id is string => !!id && !mine.has(id));
+    const had = g.links?.[col] ?? [];
+    const add = want.filter((id) => !had.includes(id));
+    const drop = had.filter((id) => !want.includes(id));
+    if (add.length || drop.length) {
+      if (add.length)
+        await pool().query(
+          `insert into cb_columns (id, scope, account_id, name, type, position)
+           values ($1, 'tasks', $2, 'Linked PRs', 'relation', (select coalesce(max(position), 0) + 1 from cb_columns where scope = 'tasks' and account_id = $2))
+           on conflict (id) do nothing`, [col, accountId]);
+      const cur = Array.isArray(t.fields[col]) ? (t.fields[col] as string[]) : [];
+      const now = [...new Set([...cur.filter((id) => !drop.includes(id)), ...add])];
+      patch.fields = { [col]: now.length ? now : null };
+      next = { ...next, links: { ...g.links, [col]: want } };
+    }
+
+    if (next === g) continue;
+    const saved = await updateTask(accountId, t.id, { ...patch, github: next });
+    // The Google Tasks copy has to follow, or its old notes would come back on the next pull.
+    if (saved && patch.notes !== undefined) await afterTaskChange(accountId, saved, "updated");
   }
 }
 
@@ -235,6 +314,10 @@ if (process.env.GITHUB_SELFCHECK) {
   eq(inTargets("https://github.com/meadowcognition/meadow/issues/4", ["MeadowCognition/meadow"]), true);
   eq(inTargets("https://github.com/Signalor/web/pull/9", ["signalor"]), true);
   eq(inTargets("https://github.com/Other/web/pull/9", ["signalor"]), false);
+  eq(mentions("After #12, o/r#3 and https://github.com/O/Web/pull/9. Not a&#39;s, x#4 or #5abc; #12 again", "A/b"), ["a/b#12", "o/r#3", "o/web#9"]);
+  eq(mentions("See #1. Fixes: #2, closes o/r#3", "a/b", true), ["a/b#2", "o/r#3"]);
+  eq(cleanBody("<!-- template\r\n -->\r\nHi\r\nthere "), "Hi\nthere");
+  eq(cleanBody(null), "");
   process.env.SECRETS_KEY = "x".repeat(32);
   eq(unseal(seal("ghp_test")), "ghp_test");
   console.log("github self-check ok");
