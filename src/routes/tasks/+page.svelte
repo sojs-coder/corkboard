@@ -93,6 +93,14 @@
   const doneTasks = $derived(shown.filter((t) => t.status === "done"));
   const doneGroups = $derived(groupsOf(doneTasks));
   let showDone = $state(false);
+
+  // Board groups folded to one row ("" is Loose); kept in a cookie so the server renders them folded.
+  let folded = $derived(data.unavailable ? [] : data.folded);
+  function toggleFold(id: string | null) {
+    const k = id ?? "";
+    folded = folded.includes(k) ? folded.filter((x) => x !== k) : [...folded, k];
+    document.cookie = `cb-tasks-folded=${encodeURIComponent(JSON.stringify(folded))}; path=/tasks; max-age=31536000; samesite=lax`;
+  }
   const span = $derived(10 + columns.length);
 
   const replace = (t: Task) => (tasks = tasks.map((x) => (x.id === t.id ? t : x)));
@@ -247,15 +255,19 @@
           {#snippet section(groups: typeof openGroups)}
           {#each groups as g (g.id ?? "")}
             {@const pct = progress(g.all) ?? 0}
+            {@const shut = folded.includes(g.id ?? "")}
             <tr class="sh-group">
               <td><span class="dot" style:background={g.color}></span></td>
               <td colspan={span}>
+                <button class="gfold" aria-expanded={!shut} aria-label="{shut ? 'Expand' : 'Collapse'} {g.name}"
+                  title={shut ? "Expand" : "Collapse"} onclick={() => toggleFold(g.id)}>{shut ? "▸" : "▾"}</button>
                 {#if g.id}<a class="glink" href="/b/{encodeURIComponent(g.id)}">{g.name}</a>{:else}{g.name}{/if}
+                {#if shut}<span class="lbl">· {g.tasks.length}</span>{/if}
                 <span class="sh-meter"><i style:width="{pct}%"></i></span><span class="lbl">{pct}%</span>
                 <button class="gadd" onclick={() => addTask(g.id)}>+ task</button>
               </td>
             </tr>
-            {#each g.tasks as t (t.id)}
+            {#each shut ? [] : g.tasks as t (t.id)}
               {@const it = t.itemId ? itemById.get(t.itemId) : undefined}
               <tr class="sh-row">
                 <td>
@@ -362,6 +374,8 @@
   .gadd { margin-left: 14px; background: none; border: 0; padding: 0; font: 11px var(--mono); color: #888; cursor: pointer; }
   .gadd:hover { color: var(--ink); }
   .fold { margin-left: 0; font-size: 12px; }
+  .gfold { border: 0; background: none; padding: 0 4px 0 0; font: inherit; font-size: 12px; color: inherit; cursor: pointer; opacity: 0.6; }
+  .gfold:hover { opacity: 1; }
   .title { display: flex; align-items: center; gap: 4px; min-width: 220px; }
   .none { padding: 14px 20px; color: #888; }
   .err { color: #c4302b; font: 11px var(--mono); margin-top: 3px; }

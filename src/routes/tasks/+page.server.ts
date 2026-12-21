@@ -9,7 +9,7 @@ import { listColumns, listTasks } from "#lib/accounts/sheets";
 import { liftAllTodos, todoTies } from "#lib/accounts/todos";
 
 /** Every task the account can see, the Tasks sheet's columns, and what its pickers offer. */
-export const load: PageServerLoad = async () => {
+export const load: PageServerLoad = async ({ cookies }) => {
   const cfg = accountsConfig();
   if (cfg.mode === "off") error(404, "Not found");
   if (cfg.mode !== "on" || !(await accountsReady())) return { unavailable: true as const };
@@ -24,5 +24,11 @@ export const load: PageServerLoad = async () => {
     itemRefs(account.id),
     todoTies(account.id),
   ]);
-  return { unavailable: false as const, tasks, columns, people: people.map((p) => p.name), items, ties };
+  // Board groups folded to one row (set by the page); read here so they render folded with no flash.
+  let folded: string[] = [];
+  try {
+    const v: unknown = JSON.parse(cookies.get("cb-tasks-folded") ?? "[]");
+    if (Array.isArray(v)) folded = v.filter((x): x is string => typeof x === "string").slice(0, 200);
+  } catch {}
+  return { unavailable: false as const, tasks, columns, people: people.map((p) => p.name), items, ties, folded };
 };
