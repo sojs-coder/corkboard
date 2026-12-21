@@ -202,14 +202,17 @@ export async function setPersonFields(accountId: string, name: string, fields: F
 // ---- sidebar -------------------------------------------------------------------
 
 /** A section is governed by a card (see sectionsOf); size counts what's attached, not the card. */
-export type NavBoard = { id: string; name: string; color: string; role: string; sections: { card: string; name: string; size: number }[] };
+/** taskBoards: open tasks' own boards, listed under the board their task is on. */
+export type NavBoard = { id: string; name: string; color: string; role: string; sections: { card: string; name: string; size: number }[]; taskBoards: { id: string; name: string }[] };
 export type Nav = { boards: NavBoard[]; openTasks: number; people: number };
 
 /** Boards (with their card sections), open task count and people count for the sidebar. */
 export async function nav(accountId: string): Promise<Nav> {
   const [boards, items, links, open, people] = await Promise.all([
-    pool().query<{ id: string; name: string; color: string; role: string }>(
-      `select b.id, b.name, b.color, m.role from cb_board_members m join cb_boards b on b.id = m.board_id where m.account_id = $1 order by b.created_at, b.id`,
+    pool().query<{ id: string; name: string; color: string; role: string; parent_id: string | null; task_id: string | null; task_status: string | null }>(
+      `select b.id, b.name, b.color, m.role, b.parent_id, b.task_id, t.status as task_status
+       from cb_board_members m join cb_boards b on b.id = m.board_id left join cb_tasks t on t.id = b.task_id
+       where m.account_id = $1 order by b.created_at, b.id`,
       [accountId]),
     pool().query<{ board_id: string; id: string; kind: string; text: string; x: number; y: number }>(
       `select i.board_id, i.id, i.data->>'kind' as kind, left(coalesce(i.data->>'text', ''), 200) as text,
@@ -222,11 +225,15 @@ export async function nav(accountId: string): Promise<Nav> {
       `select count(distinct lower(btrim(regexp_replace(i.data->>'text', '\\s+', ' ', 'g'))))::int as n from cb_items i
        where i.data->>'kind' = 'contact' and i.board_id in (select board_id from cb_board_members where account_id = $1)`, [accountId]),
   ]);
+  // A task's board sits under its parent board (top level if it has none the account sees); done tasks' boards drop off.
+  const ids = new Set(boards.rows.map((b) => b.id));
+  const under = (b: { parent_id: string | null; task_id: string | null }) => !!b.task_id && !!b.parent_id && ids.has(b.parent_id);
   return {
-    boards: boards.rows.map((b) => {
+    boards: boards.rows.filter((b) => !under(b) && !(b.task_id && b.task_status === "done")).map(({ parent_id: _p, task_id: _t, task_status: _s, ...b }) => {
       const its = items.rows.filter((i) => i.board_id === b.id);
       const secs = sectionsOf(its, links.rows.filter((l) => l.board_id === b.id).map((l) => ({ from: l.from_id, to: l.to_id })));
-      return { ...b, sections: secs.map((s) => ({ card: s.card, name: s.name.slice(0, 40), size: s.ids.length - 1 })) };
+      const taskBoards = boards.rows.filter((x) => under(x) && x.parent_id === b.id && x.task_status !== "done").map((x) => ({ id: x.id, name: x.name.slice(0, 40) }));
+      return { ...b, sections: secs.map((s) => ({ card: s.card, name: s.name.slice(0, 40), size: s.ids.length - 1 })), taskBoards };
     }),
     openTasks: open.rows[0].n,
     people: people.rows[0].n,

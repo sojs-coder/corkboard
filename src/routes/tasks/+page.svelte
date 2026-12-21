@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { page } from "$app/state";
-  import { invalidateAll } from "$app/navigation";
+  import { goto, invalidateAll } from "$app/navigation";
   import Shell from "#lib/components/Shell.svelte";
   import Unavailable from "#lib/components/Unavailable.svelte";
   import Cell from "#lib/components/cells/Cell.svelte";
@@ -78,13 +78,15 @@
 
   // Open tasks first, done ones in their own section below (folded until opened); both grouped by board.
   // A group's meter counts all its shown tasks, done ones too.
+  // A task on a task's own board groups with that board's parent.
+  const home = $derived(new Map(boards.flatMap((b) => [[b.id, b.id] as const, ...(b.taskBoards ?? []).map((x) => [x.id, b.id] as const)])));
   const groupsOf = (list: Task[]) => {
-    const known = new Set(boards.map((b) => b.id));
+    const at = (t: Task) => (t.boardId ? home.get(t.boardId) : undefined);
     const out = boards
-      .map((b) => ({ id: b.id as string | null, name: b.name, color: b.color, tasks: list.filter((t) => t.boardId === b.id), all: shown.filter((t) => t.boardId === b.id) }))
+      .map((b) => ({ id: b.id as string | null, name: b.name, color: b.color, tasks: list.filter((t) => at(t) === b.id), all: shown.filter((t) => at(t) === b.id) }))
       .filter((g) => g.tasks.length);
-    const loose = list.filter((t) => !t.boardId || !known.has(t.boardId));
-    if (loose.length) out.push({ id: null, name: "Loose", color: "transparent", tasks: loose, all: shown.filter((t) => !t.boardId || !known.has(t.boardId)) });
+    const loose = list.filter((t) => !at(t));
+    if (loose.length) out.push({ id: null, name: "Loose", color: "transparent", tasks: loose, all: shown.filter((t) => !at(t)) });
     return out;
   };
   const openGroups = $derived(groupsOf(shown.filter((t) => t.status !== "done")));
@@ -125,6 +127,17 @@
       invalidateAll();
     } catch (e) {
       alert(e instanceof Error ? e.message : "Couldn't add the task.");
+    }
+  }
+
+  // Every task has its own board, made the first time it's opened.
+  async function openBoard(t: Task) {
+    try {
+      const { boardId } = (await send("POST", `/api/tasks/${encodeURIComponent(t.id)}/board`)) as { boardId: string };
+      await goto(`/b/${encodeURIComponent(boardId)}`);
+      invalidateAll();
+    } catch (e) {
+      fail(t.id, e);
     }
   }
 
@@ -254,6 +267,7 @@
                     <input class="sh-in" class:sh-done={t.status === "done"} data-task-title={t.id} value={t.title}
                       onchange={(e) => { const v = e.currentTarget.value.trim(); if (v && v !== t.title) patch(t, { title: v }, { title: v }); else e.currentTarget.value = t.title; }}
                       onkeydown={(e) => e.key === "Enter" && e.currentTarget.blur()} />
+                    <button class="sh-open" title="Open this task's board" onclick={() => openBoard(t)}>open ⤢</button>
                     <button class="sh-x" title="Delete task" onclick={() => removeTask(t)}>×</button>
                   </div>
                   {#if errors[t.id]}<div class="err">{errors[t.id]}</div>{/if}

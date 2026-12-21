@@ -9,6 +9,8 @@ import { itemRefs } from "#lib/accounts/itemRefs";
 import { listColumns, listTasks } from "#lib/accounts/sheets";
 import { isId } from "#lib/validate";
 import { liftBoardTodos } from "#lib/accounts/todos";
+import { listSessions } from "#lib/accounts/sessions";
+import { taskBoardInfo } from "#lib/accounts/taskBoards";
 
 /** One board, for its members only; anyone else gets a plain 404. */
 export const load: PageServerLoad = async ({ params }) => {
@@ -24,17 +26,22 @@ export const load: PageServerLoad = async ({ params }) => {
   if (!found || !info) error(404, "Not found");
   // To-do cards written before their lines were tasks: lift them before tasks load.
   await liftBoardTodos(account.id, id, (await found.store.getBoard()).items);
-  const [columns, tasks, people, refs] = await Promise.all([
+  const taskBoard = await taskBoardInfo(account.id, id);
+  const [columns, tasks, people, refs, sessions] = await Promise.all([
     listColumns(account.id, `board:${id}`),
     listTasks(account.id, { boardId: id }),
     contactNames(account.id),
     itemRefs(account.id),
+    // A task's board shows that task's sessions; any other board, its own.
+    listSessions(account.id, 50, taskBoard ? { taskId: taskBoard.taskId } : { boardId: id }),
   ]);
   return {
     unavailable: false as const,
     board: await found.store.getBoard(),
     boardId: id,
     boardName: info.name,
+    taskBoard,
+    sessions,
     github: info.github,
     boards: boards.map((b) => ({ id: b.id, name: b.name })),
     role: found.role,

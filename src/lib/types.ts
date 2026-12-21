@@ -1,4 +1,4 @@
-export type ItemKind = "note" | "card" | "photo" | "file" | "link" | "todo" | "contact";
+export type ItemKind = "note" | "card" | "photo" | "file" | "link" | "todo" | "contact" | "sessions";
 
 export const CONTACT_FIELDS = [
   ["email", "Email", 500],

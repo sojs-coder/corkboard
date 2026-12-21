@@ -282,6 +282,10 @@ create table if not exists cb_code_sessions (
   created_at timestamptz not null default now()
 );
 create index if not exists cb_code_sessions_account on cb_code_sessions (account_id);
+-- A task's own board: listed under its parent board, opened from the task.
+alter table cb_boards add column if not exists task_id text references cb_tasks(id) on delete set null;
+alter table cb_boards add column if not exists parent_id text references cb_boards(id) on delete set null;
+create unique index if not exists cb_boards_task on cb_boards (task_id) where task_id is not null;
 create table if not exists cb_person_activity (
   account_id text not null references cb_accounts(id) on delete cascade,
   email text not null,

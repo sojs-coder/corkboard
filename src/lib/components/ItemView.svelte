@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Item } from "#lib/types";
   import type { Task } from "#lib/sheets";
+  import type { SessionRow } from "#lib/accounts/sessions";
+  import { groupOf } from "#lib/codeSessions";
   import { PHOTO_SIZES } from "#lib/photoSizes";
   import Rich from "./Rich.svelte";
   import { linkParts, splitTitle, todoParts } from "./text";
@@ -16,6 +18,7 @@
     dim = false,
     tasks = [],
     tags = [],
+    sessions = [],
   }: {
     item: Item;
     selected: boolean;
@@ -30,7 +33,15 @@
     tasks?: Task[];
     /** Custom column values, shortened. */
     tags?: { text: string; cls?: string }[];
+    /** For a Sessions card: the sessions it lists. */
+    sessions?: SessionRow[];
   } = $props();
+
+  const SESSION_LABEL = { running: "Running", review: "Needs review", done: "Done" } as const;
+  const ago = (iso: string) => {
+    const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+    return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  };
 
   function extension(name?: string) {
     const m = name?.match(/\.([A-Za-z0-9]{1,6})$/);
@@ -129,6 +140,21 @@
     {:else}
       <span class="placeholder">Double-tap to add tasks</span>
     {/if}
+  {:else if item.kind === "sessions"}
+    {@const running = sessions.filter((s) => groupOf(s.task?.github) === "running").length}
+    <div class="card-title">{item.text || "Sessions"}</div>
+    <div class="todo-count">{sessions.length ? `${running} running · ${sessions.length} in all` : "No sessions yet"}</div>
+    <ul class="sess-list">
+      {#each sessions as s (s.id)}
+        {@const grp = groupOf(s.task?.github)}
+        {@const g = s.task?.github}
+        <li data-session-id={s.id}>
+          <span class="sess-dot {grp}"></span>
+          <span class="sess-main">{SESSION_LABEL[grp]}<small>{g?.pr ? `PR #${g.pr}` : s.issue ? `issue #${s.issue}` : s.task?.title ?? ""} · {ago(s.createdAt)}</small></span>
+          <span class="sess-open" aria-hidden="true">⤢</span>
+        </li>
+      {/each}
+    </ul>
   {:else if item.kind === "link"}
     {@const link = linkParts(item.text)}
     {#if link.url}

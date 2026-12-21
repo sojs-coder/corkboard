@@ -312,6 +312,19 @@ button,
   color: #8a7f74;
 }
 
+/* A Sessions card: Claude sessions for its board, or its task. */
+.item-sessions { padding: 14px 16px 10px; background: #fffdf4; }
+.sess-list { list-style: none; margin: 0; padding: 0; }
+.sess-list li { display: flex; align-items: flex-start; gap: 8px; padding: 5px 0; border-top: 1px dashed #0002; font: 15px/1.25 var(--ui); color: #2a2320; cursor: pointer; }
+.sess-list li:first-child { border-top: 0; }
+.sess-list li:hover .sess-open { color: #222; }
+.sess-dot { width: 13px; height: 13px; margin-top: 2px; border-radius: 50%; border: 1.5px solid #222; flex: none; }
+.sess-dot.running { background: linear-gradient(90deg, #222 50%, transparent 50%); }
+.sess-dot.done { background: #222; }
+.sess-main { min-width: 0; }
+.sess-main small { display: block; font: 10px var(--mono); color: #7a6f63; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess-open { margin-left: auto; font: 11px var(--mono); color: #aaa; }
+
 .item-link {
   background: #fdfdfb;
   padding: 16px 16px 12px;
@@ -533,6 +546,7 @@ button,
 .ico-photo { background: #fff; border: 3px solid #fff; border-bottom-width: 7px; box-shadow: inset 0 0 0 20px #7aa6c9; }
 .ico-file { background: #e2bf7f; border-top: 5px solid #c99b52; }
 .ico-todo { background: #fffdf4; box-shadow: inset 4px 4px 0 -2px #4a3f36; }
+.ico-sessions { background: #fffdf4; box-shadow: inset 0 0 0 2px #4a3f36; border-radius: 50%; }
 .ico-paste { background: #fdfdfb; border: 2px dashed #8a7f74; }
 .ico-link { background: #fdfdfb; border-left: 4px solid #3d6fb5; }
 .ico-contact {
@@ -1426,7 +1440,9 @@ a.sh-chip:hover { border-color: var(--ink); }
 .sh-kind { font: 10px var(--mono); text-transform: uppercase; color: #888; }
 .sh-x { visibility: hidden; background: none; border: 0; padding: 0 2px; color: #888; cursor: pointer; font-size: 12px; }
 .sh-x:hover { color: #c4302b; }
-tr:hover .sh-x { visibility: visible; }
+.sh-open { visibility: hidden; background: none; border: 0; padding: 0 2px; color: #888; cursor: pointer; font: 11px var(--mono); white-space: nowrap; }
+.sh-open:hover { color: var(--ink); }
+tr:hover .sh-x, tr:hover .sh-open { visibility: visible; }
 .sh-add { padding: 10px; color: #888; font-size: 13px; display: flex; gap: 16px; }
 .sh-add button { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
 .sh-add button:hover { color: var(--ink); }
@@ -1457,7 +1473,7 @@ tr:hover .sh-x { visibility: visible; }
   .sh tr.sh-group > td { background: var(--panel); }
   .sh td { padding-top: 10px; padding-bottom: 10px; }
   .sh-in { font-size: 16px; min-width: 140px; }
-  .sh-x { visibility: visible; min-width: 32px; min-height: 32px; }
+  .sh-x, .sh-open { visibility: visible; min-width: 32px; min-height: 32px; }
   .sh-add { flex-wrap: wrap; }
   .sh-add button { min-height: 40px; }
 }

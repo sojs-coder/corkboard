@@ -29,6 +29,8 @@
         tasks={data.tasks}
         people={data.people}
         itemRefs={data.itemRefs}
+        taskBoard={data.taskBoard}
+        sessions={data.sessions}
         {card}
         {focus}
       />

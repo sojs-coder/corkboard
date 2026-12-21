@@ -13,6 +13,7 @@
     todo: "To-do list",
     link: "Link (the web address, and a title if you like)",
     contact: "Contact",
+    sessions: "Sessions",
   };
 
   let {

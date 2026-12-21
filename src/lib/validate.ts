@@ -2,7 +2,7 @@ import { cleanFields } from "./sheets";
 import { type Contact, type Item, type ItemKind, type Link, MAX_CONTACT_FIELDS, NOTE_COLORS, PIN_COLORS, STRING_COLORS } from "./types";
 
 const ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
-const KINDS: ItemKind[] = ["note", "card", "photo", "file", "link", "todo", "contact"];
+const KINDS: ItemKind[] = ["note", "card", "photo", "file", "link", "todo", "contact", "sessions"];
 export const MAX_TEXT = 5000;
 const LIMIT = 1_000_000;
 

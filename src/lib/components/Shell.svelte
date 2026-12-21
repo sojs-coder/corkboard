@@ -72,6 +72,9 @@
       {#each b.sections as s (s.card)}
         <a class="nav chain" class:on={here && card === s.card} href="/b/{encodeURIComponent(b.id)}?card={encodeURIComponent(s.card)}">⌁ {s.name}<small>{s.size}</small></a>
       {/each}
+      {#each b.taskBoards ?? [] as t (t.id)}
+        <a class="nav chain" class:on={path === `/b/${t.id}`} href="/b/{encodeURIComponent(t.id)}">◦ {t.name}</a>
+      {/each}
     {/each}
     {#if naming}
       <!-- svelte-ignore a11y_autofocus -->

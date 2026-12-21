@@ -70,7 +70,8 @@ export async function createBoard(accountId: string, name: string): Promise<Boar
     const me = await client.query("select 1 from cb_accounts where id = $1 for update", [accountId]);
     if (!me.rowCount) throw new Error("no such account");
     const n = (
-      await client.query<{ n: number }>("select count(*)::int n from cb_board_members where account_id = $1 and role = 'owner'", [accountId])
+      // A task's own board doesn't count against the limit.
+      await client.query<{ n: number }>("select count(*)::int n from cb_board_members m join cb_boards b on b.id = m.board_id where m.account_id = $1 and m.role = 'owner' and b.task_id is null", [accountId])
     ).rows[0].n;
     if (n >= MAX_OWNED_BOARDS) {
       await client.query("rollback");

@@ -152,17 +152,18 @@ export type SessionRow = {
   task: { id: string; title: string; status: string; github: TaskGithub | null } | null;
 };
 
-/** Sessions on the account's boards (or its own), newest first. */
-export async function listSessions(accountId: string, limit = 200): Promise<SessionRow[]> {
+/** Sessions on the account's boards (or its own), newest first. `only` narrows to one board's, or one task's (a task's own board). */
+export async function listSessions(accountId: string, limit = 200, only?: { boardId?: string; taskId?: string }): Promise<SessionRow[]> {
   const r = await pool().query<{
     id: string; board_id: string | null; repo: string | null; issue: number | null; session_id: string; url: string; created_at: Date;
     task_id: string | null; title: string | null; status: string | null; github: TaskGithub | null;
   }>(
     `select s.id, s.board_id, s.repo, s.issue, s.session_id, s.url, s.created_at, t.id as task_id, t.title, t.status, t.github
      from cb_code_sessions s left join cb_tasks t on t.id = s.task_id
-     where s.account_id = $1 or s.board_id in (select board_id from cb_board_members where account_id = $1)
+     where (s.account_id = $1 or s.board_id in (select board_id from cb_board_members where account_id = $1))
+       and ($3::text is null or s.task_id = $3) and ($4::text is null or s.board_id = $4)
      order by s.created_at desc limit $2`,
-    [accountId, limit],
+    [accountId, limit, only?.taskId ?? null, only?.taskId ? null : only?.boardId ?? null],
   );
   return r.rows.map((x) => ({
     id: x.id, boardId: x.board_id, repo: x.repo, issue: x.issue, sessionId: x.session_id, url: x.url, createdAt: x.created_at.toISOString(),

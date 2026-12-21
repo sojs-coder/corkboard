@@ -1,6 +1,9 @@
 <script lang="ts">
   import { onMount, tick, untrack } from "svelte";
-  import { invalidate } from "$app/navigation";
+  import { invalidate, invalidateAll } from "$app/navigation";
+  import type { SessionRow } from "#lib/accounts/sessions";
+  import type { TaskBoardInfo } from "#lib/accounts/taskBoards";
+  import { groupOf } from "#lib/codeSessions";
   import { sectionsOf, type Column, type FieldValue, type Task, type TaskStatus } from "#lib/sheets";
   import { FONTS, applyFont, savedFont, type FontKey } from "#lib/fonts";
   import BoardSheet from "./BoardSheet.svelte";
@@ -39,7 +42,7 @@
   type Gesture =
     | { t: "none" }
     | { t: "pan"; sx: number; sy: number; v0: View; moved: boolean; target: Target }
-    | { t: "drag"; id: string; sx: number; sy: number; ix: number; iy: number; moved: boolean; target: Target; check?: number; task?: string }
+    | { t: "drag"; id: string; sx: number; sy: number; ix: number; iy: number; moved: boolean; target: Target; check?: number; task?: string; session?: string }
     | { t: "resize"; id: string; sx: number; sy: number; w0: number; h0: number; moved: boolean }
     | { t: "string"; id: string; sx: number; sy: number }
     | { t: "pinch"; d0: number; mx: number; my: number };
@@ -70,6 +73,8 @@
     itemRefs = [],
     card = null,
     focus = null,
+    taskBoard = null,
+    sessions = [],
   }: {
     initial: BoardData;
     canSignOut?: boolean;
@@ -96,7 +101,28 @@
     card?: string | null;
     /** An item to select and centre on at start. */
     focus?: string | null;
+    /** Set when this board is a task's own board. */
+    taskBoard?: TaskBoardInfo | null;
+    /** Claude sessions for the Sessions cards: this task's on a task board, else this board's. */
+    sessions?: SessionRow[];
   } = $props();
+
+  // A Sessions card's row, opened.
+  let openSession = $state<SessionRow | null>(null);
+  let starting = $state(false);
+  async function startSession() {
+    if (!taskBoard) return;
+    starting = true;
+    try {
+      await send("POST", `/api/tasks/${encodeURIComponent(taskBoard.taskId)}/start`);
+      await invalidateAll();
+      say("Session started.");
+    } catch (e) {
+      say(e instanceof Error ? e.message : "Couldn't start a session.");
+    } finally {
+      starting = false;
+    }
+  }
 
   type Layout = "sheet" | "split" | "board";
   const LAYOUTS: Layout[] = ["sheet", "split", "board"];
@@ -632,13 +658,14 @@
       contact: { w: 290, h: 114, color: "white", pin: "blue", rot: tilt() / 2 },
       todo: { w: 250, h: 200, color: "white", text: "To do\n", rot: tilt() / 2 },
       link: { w: 240, h: 110, color: "white", rot: tilt() / 2 },
+      sessions: { w: 280, h: 220, color: "white", pin: "yellow", text: "Sessions", rot: tilt() / 2 },
     } satisfies Record<Exclude<ItemKind, "photo" | "file">, Partial<Item>>;
     const item = atConnection(newItem(kind, defaults[kind], connection?.at), connection);
     if (connection || kind === "contact") {
       newDraft = { item, connection };
       editing = item.id;
     } else {
-      addItem(item, true);
+      addItem(item, kind !== "sessions");
     }
   };
 
@@ -811,7 +838,8 @@
         // A tap on a to-do checkbox ticks it; a drag from it still moves the card.
         const box = node.closest<HTMLElement>("[data-todo-line]")?.dataset.todoLine;
         const task = node.closest<HTMLElement>("[data-task-id]")?.dataset.taskId;
-        gesture = { t: "drag", id: target.id, sx: p.x, sy: p.y, ix: it.x, iy: it.y, moved: false, target, check: box ? Number(box) : undefined, task };
+        const session = node.closest<HTMLElement>("[data-session-id]")?.dataset.sessionId;
+        gesture = { t: "drag", id: target.id, sx: p.x, sy: p.y, ix: it.x, iy: it.y, moved: false, target, check: box ? Number(box) : undefined, task, session };
       } else {
         gesture = { t: "pan", sx: p.x, sy: p.y, v0: view, moved: false, target };
       }
@@ -916,6 +944,10 @@
       if (t) cycleTask(t, items[g.id]?.kind === "todo");
       return;
     }
+    if (g.t === "drag" && !g.moved && g.session && e.type === "pointerup") {
+      openSession = sessions.find((s) => s.id === g.session) ?? null;
+      return;
+    }
     if ((g.t === "drag" || g.t === "pan") && !g.moved && e.type === "pointerup") onTap(g.target);
   };
 
@@ -940,7 +972,7 @@
     if (target.kind === "item") {
       selected = target.id;
       selectedLink = null;
-      if (double) editing = target.id;
+      if (double && items[target.id]?.kind !== "sessions") editing = target.id;
     } else if (target.kind === "link") {
       selectedLink = target.id;
       selected = null;
@@ -1176,6 +1208,7 @@
             {fileBase}
             dim={(!!chainIds && !chainIds.has(it.id)) || (!!selSections && !selSections.has(it.id)) || (!!viewMatch && !viewMatch.has(it.id))}
             tasks={tasksByItem.get(it.id)}
+            sessions={it.kind === "sessions" ? sessions : []}
             tags={boardId ? tagsFor(it) : []}
             onOpenContact={() => (editing = it.id)}
             onCopyEmail={copyEmail}
@@ -1321,6 +1354,12 @@
       <i class="ico ico-file"></i>
       File
     </button>
+    {#if boardId}
+      <button onclick={() => addTextItem("sessions")} title="Sessions card: this board's Claude sessions">
+        <i class="ico ico-sessions"></i>
+        Sessions
+      </button>
+    {/if}
     <button class={stringMode ? "on" : ""} onclick={() => (stringMode = stringMode ? null : { from: selected })} aria-keyshortcuts="S" title="String tool (S)">
       <i class="ico ico-string"></i>
       String
@@ -1332,7 +1371,9 @@
   {#if boardId}
     <header class="pagehead bhead">
       <h1>
-        {#if chainIds}<a href="/b/{encodeURIComponent(boardId)}">{boardName}</a> <span class="crumb">› ⌁ {chainName}</span>{:else}{boardName}{/if}
+        {#if chainIds}<a href="/b/{encodeURIComponent(boardId)}">{boardName}</a> <span class="crumb">› ⌁ {chainName}</span>
+        {:else if taskBoard}<a href={taskBoard.parentId ? `/b/${encodeURIComponent(taskBoard.parentId)}` : "/tasks"}>{taskBoard.parentName ?? "Tasks"}</a> <span class="crumb">›</span> {boardName}
+        {:else}{boardName}{/if}
       </h1>
       <div class="seg" role="group" aria-label="View">
         {#each LAYOUTS as l (l)}
@@ -1342,6 +1383,9 @@
       <button class="btn ftog" class:on={filtering} aria-expanded={filtering} title="Search and filter" onclick={() => (showFilter = !showFilter)}>⌕</button>
       <div class="vwrap" class:open={filtering}><ViewTools chips={CHIPS} label="Search board" /></div>
       <div class="tools">
+        {#if taskBoard?.startable}
+          <button class="btn" onclick={startSession} disabled={starting} title="Start a Claude Code session on this task's issue">{starting ? "Starting…" : "▶ Start session"}</button>
+        {/if}
         <button class="btn" onclick={fit} aria-keyshortcuts="0" title="Show everything (0)">Fit</button>
         <button class="btn" onclick={organize} aria-keyshortcuts="O" title="Arrange as a graph, most-connected in the middle (O)">Organize</button>
         <select class="btn" bind:value={font} onchange={() => applyFont(font, true)} title="Board font" aria-label="Board font">
@@ -1446,6 +1490,30 @@
       onCancel={cancelEdit}
       onSave={(text, contact) => saveEdit({ text, contact })}
     />
+  {:else if openSession}
+    {@const s = openSession}
+    {@const g = s.task?.github}
+    <div class="dialog-backdrop" role="presentation" onpointerdown={(e) => e.target === e.currentTarget && (openSession = null)}>
+      <div class="dialog sdlg" role="dialog" aria-label="Session">
+        <span class="dialog-label">Session · {({ running: "Running", review: "Needs review", done: "Done" })[groupOf(g)]}</span>
+        <h2>{s.task?.title ?? "Session"}</h2>
+        <div class="smeta">{s.repo ?? ""}{s.issue ? ` · issue #${s.issue}` : ""} · started {new Date(s.createdAt).toLocaleString()}</div>
+        <div class="srow">
+          {#if g?.pr}<a class="sh-chip" href={g.url ?? `https://github.com/${s.repo}/pull/${g.pr}`} target="_blank" rel="noopener noreferrer">PR #{g.pr}</a>{/if}
+          {#if g?.draft}<span class="sh-tag">draft</span>{/if}
+          {#if g?.state}<span class="sh-tag">{g.state}</span>{/if}
+          {#if g?.ci}<span class="sh-tag">CI {g.ci}</span>{/if}
+          {#if g?.review}<span class="sh-tag">{g.review}</span>{/if}
+          {#if !g?.pr}<span class="sh-tag">no PR yet</span>{/if}
+        </div>
+        <span class="dialog-label">Sent</span>
+        <p class="ssent">This board's routine prompt, then the task's title and description.</p>
+        <div class="dialog-buttons">
+          <button onclick={() => (openSession = null)}>Close</button>
+          <a class="primary sopen" href={s.url} target="_blank" rel="noopener noreferrer">Open in Claude Code ↗</a>
+        </div>
+      </div>
+    </div>
   {:else if editItem}
     <EditDialog item={editItem} cardTasks={editItem.kind === "todo" ? boardTasks.filter((t) => t.itemId === editItem.id) : []} onCancel={cancelEdit} onSave={saveEdit} />
   {/if}
@@ -1454,6 +1522,12 @@
 <style>
   .bwrap { position: absolute; inset: 0; display: flex; flex-direction: column; background: var(--panel); color: var(--ink); }
   .bhead { gap: 12px; }
+  .sdlg { width: min(560px, 100%); }
+  .sdlg h2 { margin: 0 0 4px; font: 600 18px var(--ui); }
+  .smeta { font: 11px var(--mono); color: #888; margin-bottom: 14px; }
+  .srow { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
+  .ssent { margin: 0; font-size: 14px; line-height: 1.5; }
+  .sopen { padding: 10px 16px; font: 600 14px var(--ui); background: #1c1c1a; color: #fff; text-decoration: none; }
   .bhead h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .bhead h1 a { color: inherit; text-decoration: none; }
   .crumb { color: #888; font-weight: 400; }
