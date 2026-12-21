@@ -10,7 +10,8 @@ export const init: ServerInit = async () => {
   const cfg = accountsConfig();
   if (cfg.mode === "misconfigured") console.warn(`Accounts are misconfigured (${cfg.reason}); board routes answer 503.`);
   if (cfg.mode !== "on") return;
-  startGoogleSync();
+  // GOOGLE_SYNC=off: a local dev server on the production database leaves the background sync to production.
+  if (process.env.GOOGLE_SYNC !== "off") startGoogleSync();
   try {
     await ensureAccounts();
   } catch (err) {

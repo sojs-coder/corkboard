@@ -76,15 +76,21 @@
     return out;
   });
 
-  const groups = $derived.by(() => {
-    const out = boards
-      .map((b) => ({ id: b.id as string | null, name: b.name, color: b.color, tasks: shown.filter((t) => t.boardId === b.id) }))
-      .filter((g) => g.tasks.length);
+  // Open tasks first, done ones in their own section below (folded until opened); both grouped by board.
+  // A group's meter counts all its shown tasks, done ones too.
+  const groupsOf = (list: Task[]) => {
     const known = new Set(boards.map((b) => b.id));
-    const loose = shown.filter((t) => !t.boardId || !known.has(t.boardId));
-    if (loose.length) out.push({ id: null, name: "Loose", color: "transparent", tasks: loose });
+    const out = boards
+      .map((b) => ({ id: b.id as string | null, name: b.name, color: b.color, tasks: list.filter((t) => t.boardId === b.id), all: shown.filter((t) => t.boardId === b.id) }))
+      .filter((g) => g.tasks.length);
+    const loose = list.filter((t) => !t.boardId || !known.has(t.boardId));
+    if (loose.length) out.push({ id: null, name: "Loose", color: "transparent", tasks: loose, all: shown.filter((t) => !t.boardId || !known.has(t.boardId)) });
     return out;
-  });
+  };
+  const openGroups = $derived(groupsOf(shown.filter((t) => t.status !== "done")));
+  const doneTasks = $derived(shown.filter((t) => t.status === "done"));
+  const doneGroups = $derived(groupsOf(doneTasks));
+  let showDone = $state(false);
   const span = $derived(10 + columns.length);
 
   const replace = (t: Task) => (tasks = tasks.map((x) => (x.id === t.id ? t : x)));
@@ -225,8 +231,9 @@
           </tr>
         </thead>
         <tbody>
+          {#snippet section(groups: typeof openGroups)}
           {#each groups as g (g.id ?? "")}
-            {@const pct = progress(g.tasks) ?? 0}
+            {@const pct = progress(g.all) ?? 0}
             <tr class="sh-group">
               <td><span class="dot" style:background={g.color}></span></td>
               <td colspan={span}>
@@ -317,6 +324,15 @@
               </tr>
             {/each}
           {/each}
+          {/snippet}
+          {@render section(openGroups)}
+          {#if doneTasks.length}
+            <tr class="sh-group done-head">
+              <td></td>
+              <td colspan={span}><button class="gadd fold" aria-expanded={showDone} onclick={() => (showDone = !showDone)}>{showDone ? "▾" : "▸"} Done · {doneTasks.length}</button></td>
+            </tr>
+            {#if showDone}{@render section(doneGroups)}{/if}
+          {/if}
         </tbody>
       </table>
       {#if tasks.length && !shown.length}<p class="none">No tasks match this view.</p>{/if}
@@ -331,6 +347,7 @@
   .glink:hover { text-decoration: underline; }
   .gadd { margin-left: 14px; background: none; border: 0; padding: 0; font: 11px var(--mono); color: #888; cursor: pointer; }
   .gadd:hover { color: var(--ink); }
+  .fold { margin-left: 0; font-size: 12px; }
   .title { display: flex; align-items: center; gap: 4px; min-width: 220px; }
   .none { padding: 14px 20px; color: #888; }
   .err { color: #c4302b; font: 11px var(--mono); margin-top: 3px; }
