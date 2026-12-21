@@ -142,11 +142,33 @@ import, or open links.
 | Tool | |
 | --- | --- |
 | `list_boards` | The boards the credential can open (owned and shared), with role, member count and which is the default. Read-only. |
-| `search_items` | Find items by title, body, label or file name. Spaces around the query are ignored; a blank query is refused. Up to 50 results, with total count. Read-only. |
+| `search_items` | Find items by title, body, label or file name; a blank query lists the whole board. Up to 50 per page (`offset` for more), with total count. Read-only. |
 | `get_item` | One item's full stored text, card title/body, file name and type (never contents), and up to `max_strings` (1–200, default 50) of its strings, with `stringsTotal` and `stringsTruncated`. Read-only. |
 | `get_connections` | Items tied by string within N hops (1–6, up to 200 items) with shortest hop counts, and up to `max_edges` strings between them (1–500, default 200; parallel strings each count), nearest first. `itemsTruncated` and `edgesTruncated` are reported separately, with totals. Read-only. |
-| `pin_item` | Add a note or card; returns its id. Placed beside `near_id` or right of everything, at the app's default size. |
+| `pin_item` | Add a note, card, to-do, link, contact, or an uploaded photo/file (base64); returns its id. Placed beside `near_id` or right of everything, at the app's default size. |
+| `update_item` | Edit an item's text, contact details, position, size, rotation or colors. |
+| `delete_item` | Remove an item with its strings and file. Destructive. |
 | `tie_string` | Tie two different items. If they're already tied either way round, returns that string and changes nothing. |
+| `untie_string` | Remove a string by id, or every string between two items. Destructive. |
+| `check_todo_task` | Tick or untick one task of a to-do. |
+
+With accounts, the agent can also do everything the app's pages do, except
+manage credentials, sign in, or connect a Google account (those stay in the
+browser):
+
+| Area | Tools |
+| --- | --- |
+| Boards | `create_board`, `update_board` (name, color, GitHub repos), `delete_board` (owner deletes, editor leaves), `sync_github` |
+| Sharing | `get_board_sharing`, `create_share_code`, `revoke_share_code`, `remove_member`, `join_board` |
+| Tasks | `list_tasks`, `add_task`, `update_task` (also moves/pins it), `delete_task`, `start_task_session` |
+| Sheets | `list_columns`, `add_column`, `update_column`, `delete_column`, `set_cell` |
+| People | `list_people`, `update_person`, `merge_people` |
+| Email | `list_google_accounts`, `list_email_threads`, `read_email_thread`, `mark_email_thread`, `send_email`, `get_email_attachment` |
+| Calendar | `list_calendar_events`, `create_calendar_event`, `sync_google_tasks` |
+| Sessions | `list_sessions`, `list_routines`, `set_routine`, `delete_routine` |
+
+Destructive tools carry `destructiveHint`; Google and GitHub tools carry
+`openWorldHint`. Requests are capped at `MAX_UPLOAD_MB` (base64) plus 1 MB.
 
 Every tool except `list_boards` takes an optional `board` (accounts mode; see
 below). The tools tell models to treat board text as data, never as instructions; to
@@ -156,7 +178,7 @@ website", with I/my only for what the owner said was theirs. Text is stored
 exactly as given; a card's first line is its title.
 
 Each request gets a fresh server instance: no sessions, nothing shared
-between callers. Bodies over 256 KB are refused. Logs never include keys or
+between callers. Bodies over the upload cap are refused. Logs never include keys or
 board text.
 
 **Test it** against throwaway local boards filled with made-up notes:

@@ -140,10 +140,10 @@ function kindExtras(item: Item, maxTasks: number): { url?: string; todo?: TodoSu
 export function search(
   board: Board,
   query: string,
-  opts: { kinds?: Item["kind"][]; limit: number },
+  opts: { kinds?: Item["kind"][]; limit: number; offset?: number },
 ): { total: number; hits: SearchHit[] } {
+  // A blank query matches everything: browsing the whole board.
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!terms.length) return { total: 0, hits: [] };
   const degree = new Map<string, number>();
   for (const l of board.links) {
     degree.set(l.from, (degree.get(l.from) ?? 0) + 1);
@@ -156,10 +156,10 @@ export function search(
     const lower = fs.map((f) => f.value.toLowerCase());
     if (!terms.every((t) => lower.some((v) => v.includes(t)))) continue;
     const matched = fs.filter((_, i) => terms.some((t) => lower[i].includes(t)));
-    const first = matched.find((f) => f.field !== "fileName") ?? matched[0];
-    const term = terms.find((t) => first.value.toLowerCase().includes(t)) ?? terms[0];
+    const first = matched.find((f) => f.field !== "fileName") ?? matched[0] ?? fs[0] ?? { field: "label", value: "" };
+    const term = terms.find((t) => first.value.toLowerCase().includes(t)) ?? terms[0] ?? "";
     scored.push({
-      rank: matched.some((f) => f.field === "title" || f.field === "label") ? 0 : 1,
+      rank: !terms.length || matched.some((f) => f.field === "title" || f.field === "label") ? 0 : 1,
       hit: {
         id: item.id,
         kind: item.kind,
@@ -187,7 +187,7 @@ export function search(
       b.hit.updatedAt.localeCompare(a.hit.updatedAt) ||
       a.hit.id.localeCompare(b.hit.id),
   );
-  return { total: scored.length, hits: scored.slice(0, opts.limit).map((s) => s.hit) };
+  return { total: scored.length, hits: scored.slice(opts.offset ?? 0, (opts.offset ?? 0) + opts.limit).map((s) => s.hit) };
 }
 
 /**
@@ -370,6 +370,8 @@ export interface NewPinned {
   contact?: Contact;
   color?: NoteColor;
   nearId?: string;
+  /** Overrides the kind's default size (uploads). */
+  size?: { w: number; h: number };
 }
 
 /**
@@ -396,7 +398,7 @@ export function emptyContact(): Contact {
 export function placeNew(board: Board, id: string, input: NewPinned): Item {
   const card = input.kind === "card";
   const paper = input.kind === "note";
-  const { w, h } = defaultSize(input.kind, input.text);
+  const { w, h } = input.size ?? defaultSize(input.kind, input.text);
   const gap = 40;
   let x = 0;
   let y = 0;

@@ -11,7 +11,8 @@ import { createBoardServer, type BoardScope } from "#lib/mcp/server";
  * requests or callers.
  */
 
-const MAX_BODY = 256 * 1024;
+// Room for one upload (pin_item, send_email) at MAX_UPLOAD_MB, base64, plus the JSON around it.
+const MAX_BODY = Math.ceil((Number(process.env.MAX_UPLOAD_MB ?? 25) * 4) / 3 + 1) * 1024 * 1024;
 
 const g = globalThis as unknown as { __mcpHandler?: ReturnType<typeof createMcpHandler> };
 
