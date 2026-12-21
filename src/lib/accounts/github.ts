@@ -4,6 +4,7 @@ export { canStoreTokens };
 import type { BoardStore } from "../store/types";
 import type { Item } from "../types";
 import { placeNew } from "../mcp/board";
+import { BoardDbStore } from "../store/account";
 import { pool } from "./db";
 import { createTask, listTasks, updateTask } from "./sheets";
 
@@ -191,6 +192,35 @@ async function ensureIssueTasks(accountId: string, boardId: string, issues: { it
       await updateTask(accountId, ex.id, { github: { ...ex.github, draft: !!it.draft } });
     }
   }
+}
+
+// ---- background -----------------------------------------------------------
+
+/**
+ * Syncs every board that lists GitHub targets every 10 minutes, with the token
+ * of a member who has one (the owner first). Safe to call twice (dev HMR).
+ */
+export function startGithubSync(): void {
+  const g = globalThis as { __cbGithubSync?: boolean };
+  if (g.__cbGithubSync) return;
+  g.__cbGithubSync = true;
+  const tick = async () => {
+    try {
+      const r = await pool().query<{ board_id: string; account_id: string; github: string[] }>(
+        `select distinct on (b.id) b.id as board_id, m.account_id, b.github from cb_boards b
+           join cb_board_members m on m.board_id = b.id join cb_accounts a on a.id = m.account_id
+         where cardinality(b.github) > 0 and a.github_token is not null
+         order by b.id, (m.role = 'owner') desc`);
+      for (const x of r.rows) {
+        const out = await syncBoard(x.account_id, new BoardDbStore(pool(), x.board_id), x.github, x.board_id).catch((err) => (err as Error).message);
+        if (typeof out === "string") console.error(`github sync ${x.board_id}: ${out}`);
+      }
+    } catch (err) {
+      console.error("github sync:", (err as Error).message);
+    }
+  };
+  setTimeout(tick, 30_000).unref?.();
+  setInterval(tick, 10 * 60_000).unref?.();
 }
 
 // Self-check: GITHUB_SELFCHECK=1 npx vite-node src/lib/accounts/github.ts
