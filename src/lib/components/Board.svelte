@@ -338,9 +338,18 @@
   const patchLocal = (id: string, patch: Partial<Item>) =>
     updateItems((cur) => (cur[id] ? { ...cur, [id]: { ...cur[id], ...patch } } : cur));
 
+  // The server turns a to-do's lines into tasks on the card: take its saved text and fetch the tasks.
+  const todoSaved = async (p: Promise<unknown>) => {
+    const saved = (await p) as Item;
+    if (!boardId || saved?.kind !== "todo") return;
+    patchLocal(saved.id, { text: saved.text });
+    boardTasks = ((await api("GET", `/api/tasks?board=${encodeURIComponent(boardId)}`)) as { tasks: Task[] }).tasks;
+  };
+
   const patchItem = (id: string, patch: Partial<Item>) => {
     patchLocal(id, patch);
-    save(api("PATCH", `/api/items/${id}${q}`, patch));
+    const p = api("PATCH", `/api/items/${id}${q}`, patch);
+    save(items[id]?.kind === "todo" && patch.text !== undefined ? todoSaved(p) : p);
   };
 
   const addItem = (item: Item, edit = false, from?: string) => {
@@ -350,7 +359,8 @@
       selectedLink = null;
       if (edit) editing = item.id;
     };
-    const created = api("POST", `/api/items${q}`, item);
+    const posted = api("POST", `/api/items${q}`, item);
+    const created = item.kind === "todo" ? todoSaved(posted) : posted;
     if (from) {
       return save(created.then(() => {
         show();
@@ -387,10 +397,12 @@
 
   const setTask = (t: Task) => (boardTasks = boardTasks.map((x) => (x.id === t.id ? t : x)));
 
-  const cycleTask = async (t: Task) => {
-    setTask({ ...t, status: NEXT[t.status] });
+  // On a to-do card a tick is done/not done; elsewhere it steps todo → doing → done.
+  const cycleTask = async (t: Task, check = false) => {
+    const status: TaskStatus = check ? (t.status === "done" ? "todo" : "done") : NEXT[t.status];
+    setTask({ ...t, status });
     try {
-      setTask((await send("PATCH", `/api/tasks/${encodeURIComponent(t.id)}`, { status: NEXT[t.status] })) as Task);
+      setTask((await send("PATCH", `/api/tasks/${encodeURIComponent(t.id)}`, { status })) as Task);
       invalidate("app:nav");
     } catch (e) {
       setTask(t);
@@ -901,7 +913,7 @@
     }
     if (g.t === "drag" && !g.moved && g.task && e.type === "pointerup") {
       const t = boardTasks.find((x) => x.id === g.task);
-      if (t) cycleTask(t);
+      if (t) cycleTask(t, items[g.id]?.kind === "todo");
       return;
     }
     if ((g.t === "drag" || g.t === "pan") && !g.moved && e.type === "pointerup") onTap(g.target);
@@ -1057,8 +1069,18 @@
     editing = null;
   }
 
-  function saveEdit(patch: Partial<Item>) {
+  function saveEdit(patch: Partial<Item>, changes?: { update: { id: string; title: string; status?: TaskStatus }[]; remove: string[] }) {
     if (!editItem) return;
+    // A to-do's existing tasks: renamed, ticked or removed in the editor.
+    if (changes && (changes.update.length || changes.remove.length)) {
+      save(Promise.all([
+        ...changes.update.map(async ({ id, ...c }) => setTask((await send("PATCH", `/api/tasks/${encodeURIComponent(id)}`, c)) as Task)),
+        ...changes.remove.map(async (id) => {
+          await send("DELETE", `/api/tasks/${encodeURIComponent(id)}`);
+          boardTasks = boardTasks.filter((t) => t.id !== id);
+        }),
+      ]));
+    }
     if (newDraft) addItem({ ...editItem, ...patch }, false, newDraft.connection?.from);
     else patchItem(editItem.id, patch);
     cancelEdit();
@@ -1425,7 +1447,7 @@
       onSave={(text, contact) => saveEdit({ text, contact })}
     />
   {:else if editItem}
-    <EditDialog item={editItem} onCancel={cancelEdit} onSave={saveEdit} />
+    <EditDialog item={editItem} cardTasks={editItem.kind === "todo" ? boardTasks.filter((t) => t.itemId === editItem.id) : []} onCancel={cancelEdit} onSave={saveEdit} />
   {/if}
 </div>
 

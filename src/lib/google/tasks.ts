@@ -1,6 +1,6 @@
 import type { Task, TaskAttachment, TaskGoogle, TaskStatus } from "../sheets";
 import { pool } from "../accounts/db";
-import { createTask, listTasks, updateTask } from "../accounts/sheets";
+import { createTask, deleteTask, listTasks, updateTask } from "../accounts/sheets";
 import { listeners } from "../accounts/taskHooks";
 import { gfetch, googleAccounts, googleConfigured } from "./auth";
 
@@ -125,8 +125,21 @@ async function push(accountId: string, task: Task): Promise<TaskGoogle | null> {
   }
   const [first] = await googleAccounts(accountId);
   if (!first) return null;
-  const g = await gfetch<GTask>(accountId, first.id, `${API}/lists/@default/tasks`, { method: "POST", json: googleBody(task) });
-  return { googleAccountId: first.id, listId: listOf(g.selfLink, "@default"), taskId: g.id, updated: g.updated };
+  const list = await listFor(accountId, first.id, task.boardId);
+  const g = await gfetch<GTask>(accountId, first.id, `${API}/lists/${encodeURIComponent(list)}/tasks`, { method: "POST", json: googleBody(task) });
+  return { googleAccountId: first.id, listId: listOf(g.selfLink, list), taskId: g.id, updated: g.updated };
+}
+
+/** The Google list a board's tasks go in: the one named like the board (the pull maps it back), made when missing. Loose tasks: the default list. */
+async function listFor(accountId: string, gid: string, boardId: string | null): Promise<string> {
+  if (!boardId) return "@default";
+  const r = await pool().query<{ name: string }>("select name from cb_boards where id = $1", [boardId]);
+  const name = r.rows[0]?.name.trim();
+  if (!name) return "@default";
+  // ponytail: lists every time a new task is pushed; cache per sync if that gets chatty.
+  const found = (await pages<GList>(accountId, gid, `${API}/users/@me/lists`)).find((l) => l.title.trim().toLowerCase() === name.toLowerCase());
+  if (found) return found.id;
+  return (await gfetch<GList>(accountId, gid, `${API}/users/@me/lists`, { method: "POST", json: { title: name } })).id;
 }
 
 /** Deletes a task's Google copy. Call after deleting the corkboard task (DELETE /api/tasks/[id] does). Never throws. */
@@ -150,7 +163,7 @@ listeners.push(async (accountId, task) => {
 
 // ---- Google → corkboard ---------------------------------------------------------
 
-export type SyncResult = { created: number; updated: number; pushed: number; unlinked: number; errors: string[] };
+export type SyncResult = { created: number; updated: number; pushed: number; unlinked: number; deleted: number; errors: string[] };
 
 const running = new Map<string, Promise<SyncResult>>();
 
@@ -165,7 +178,7 @@ export function syncGoogleTasks(accountId: string): Promise<SyncResult> {
 }
 
 async function runSync(accountId: string): Promise<SyncResult> {
-  const res: SyncResult = { created: 0, updated: 0, pushed: 0, unlinked: 0, errors: [] };
+  const res: SyncResult = { created: 0, updated: 0, pushed: 0, unlinked: 0, deleted: 0, errors: [] };
   if (!googleConfigured()) return res;
   const accounts = await googleAccounts(accountId);
   if (!accounts.length) return res;
@@ -194,8 +207,9 @@ async function runSync(accountId: string): Promise<SyncResult> {
           seen.add(g.id);
           const t = linked.get(g.id);
           const link: TaskGoogle = { googleAccountId: ga.id, listId: list.id, taskId: g.id, updated: g.updated };
+          // Deleted in Google: gone here too, off its to-do card with it.
           if (g.deleted) {
-            if (t) { await updateTask(accountId, t.id, { google: null }); res.unlinked++; }
+            if (t && (await deleteTask(accountId, t.id))) res.deleted++;
             continue;
           }
           const title = (g.title ?? "").trim().slice(0, 500);
@@ -230,6 +244,13 @@ async function runSync(accountId: string): Promise<SyncResult> {
       }
       // A full pull sees every live task: links to anything else are stale (its list was deleted).
       if (!since) for (const [gid, t] of linked) if (!seen.has(gid)) { await updateTask(accountId, t.id, { google: null }); res.unlinked++; }
+      // Open tasks that never reached Google (made before it was connected, or a push failed): send them now.
+      if (ga.id === accounts[0].id)
+        for (const t of await listTasks(accountId))
+          if (!t.google && t.status !== "done") {
+            const link = await push(accountId, t);
+            if (link) { await updateTask(accountId, t.id, { google: link }); res.pushed++; }
+          }
       await pool().query(
         `insert into cb_google_task_sync (google_account_id, synced_at) values ($1, $2)
          on conflict (google_account_id) do update set synced_at = excluded.synced_at`, [ga.id, started]);

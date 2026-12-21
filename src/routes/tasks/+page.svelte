@@ -155,6 +155,48 @@
   const onColumn = (id: string, c: Column | null) =>
     (columns = c ? columns.map((x) => (x.id === id ? c : x)) : columns.filter((x) => x.id !== id));
 
+  // Pinned to: loose, a board's list, a to-do card (shown under the card it's tied to),
+  // or a card with no to-do yet (pinning makes one beside it, tied by string).
+  const ties = $derived(data.unavailable ? [] : data.ties);
+  const cardOf = $derived(new Map(ties.map((x) => [x.todo, x.card])));
+  const PINNABLE = new Set(["card", "note", "contact", "todo"]);
+  const todoLabel = (id: string) => {
+    const c = cardOf.get(id);
+    const own = short(itemById.get(id)?.label ?? "To do");
+    return c ? `${short(itemById.get(c)?.label ?? "")} › ${own}` : own;
+  };
+  const pinGroups = $derived.by(() => {
+    const tied = new Set(ties.map((x) => x.card));
+    return boards.map((b) => {
+      const its = items.filter((i) => i.boardId === b.id && PINNABLE.has(i.kind));
+      const opts = [
+        ...its.filter((i) => i.kind === "todo").map((i) => ({ v: `i:${i.id}`, label: todoLabel(i.id) })),
+        ...its.filter((i) => i.kind !== "todo" && !tied.has(i.id)).map((i) => ({ v: `i:${i.id}`, label: `${short(i.label)} › + new to-do` })),
+      ].sort((a, z) => a.label.localeCompare(z.label));
+      return { id: b.id, name: b.name, opts };
+    });
+  });
+  let picking = $state<string | null>(null);
+  const pinValue = (t: Task) => (t.itemId ? `i:${t.itemId}` : t.boardId ? `b:${t.boardId}` : "");
+  const pinLabel = (t: Task) => {
+    const it = t.itemId ? itemById.get(t.itemId) : undefined;
+    if (it) return it.kind === "todo" ? todoLabel(it.id) : short(it.label);
+    return boards.find((b) => b.id === t.boardId)?.name ?? "loose";
+  };
+
+  async function pin(t: Task, v: string) {
+    picking = null;
+    if (v === pinValue(t)) return;
+    const id = v.slice(2);
+    const body = !v ? { boardId: null } : v.startsWith("b:") ? { boardId: id } : { boardId: itemById.get(id)?.boardId, cardId: id };
+    try {
+      replace((await send("POST", `/api/tasks/${encodeURIComponent(t.id)}/pin`, body)) as Task);
+      invalidateAll();
+    } catch (e) {
+      fail(t.id, e);
+    }
+  }
+
   const ghRepo = (t: Task) => `https://github.com/${t.github?.repo}`;
 </script>
 
@@ -255,11 +297,21 @@
                     {#each ctx.people.filter((p) => !t.people.includes(p)) as p (p)}<option value={p}>{p}</option>{/each}
                   </select>
                 </td>
-                <td>
-                  {#if it}
-                    <a class="sh-chip" href="/b/{encodeURIComponent(it.boardId)}?item={encodeURIComponent(it.id)}">{short(it.label)}</a>
+                <td class="pinned">
+                  {#if picking === t.id}
+                    <!-- svelte-ignore a11y_autofocus -->
+                    <select class="sh-adder" autofocus value={pinValue(t)} onchange={(e) => pin(t, e.currentTarget.value)} onblur={() => (picking = null)}>
+                      <option value="">Loose</option>
+                      {#each pinGroups as g (g.id)}
+                        <optgroup label={g.name}>
+                          <option value="b:{g.id}">{g.name}: board list</option>
+                          {#each g.opts as o (o.v)}<option value={o.v}>{o.label}</option>{/each}
+                        </optgroup>
+                      {/each}
+                    </select>
                   {:else}
-                    <span class="sh-kind">loose</span>
+                    <button class={t.boardId ? "sh-chip" : "sh-kind"} title="Pin to a board or card" onclick={() => (picking = t.id)}>{pinLabel(t)}</button>
+                    {#if it}<a class="go" title="Open on its board" href="/b/{encodeURIComponent(it.boardId)}?item={encodeURIComponent(it.id)}">↗</a>{/if}
                   {/if}
                 </td>
               </tr>
@@ -290,6 +342,10 @@
   .start { font: 11px var(--mono); border: 1px solid var(--ink); border-radius: 99px; padding: 0 8px; background: var(--ink); color: #fff; cursor: pointer; white-space: nowrap; }
   .start:disabled { opacity: 0.5; }
   .people { min-width: 120px; }
+  .pinned { white-space: nowrap; }
+  .pinned button { cursor: pointer; }
+  .pinned button.sh-kind { background: none; border: 0; padding: 0; }
+  .go { margin-left: 4px; color: #888; text-decoration: none; }
   .desc { display: block; width: 100%; min-width: 200px; max-height: 9em; border: 0; background: none; resize: none; font: 13px/1.4 var(--ui); color: inherit; padding: 0; field-sizing: content; outline: none; }
   .desc:focus { background: #fff; box-shadow: 0 0 0 1px var(--rule); }
 </style>

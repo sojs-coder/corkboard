@@ -9,12 +9,13 @@ import { createTask, listTasks, updateTask } from "./sheets";
 
 /**
  * GitHub sync. Each board lists repos ("owner/repo": every open issue and
- * PR) or orgs ("org": open issues assigned to you and PRs waiting on your
- * review). Each account keeps its own token, sealed with SECRETS_KEY.
+ * PR), orgs ("org": open issues and PRs, drafts included, that you opened or
+ * are assigned, and PRs waiting on your review) or "@me" (the same, across
+ * all of GitHub). Each account keeps its own token, sealed with SECRETS_KEY.
  */
 
 const MAX_TARGETS = 20;
-const TARGET = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9._-]{1,100})?$/;
+const TARGET = /^@me$|^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\/[A-Za-z0-9._-]{1,100})?$/;
 const ISSUE_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:issues|pull)\/(\d+)$/i;
 
 /** One repo or org per entry (or per line), GitHub URLs accepted. Null if any entry is bad. */
@@ -84,7 +85,7 @@ export const headers = (token: string) => ({
   "User-Agent": "corkboard",
 });
 
-type Found = { url: string; title: string; number: number };
+type Found = { url: string; title: string; number: number; draft?: boolean };
 export type SyncResult = { added: number; updated: number; closed: number; warnings: string[] };
 
 const linkText = (f: Found) => `#${f.number} ${f.title}\n${f.url}`;
@@ -94,7 +95,7 @@ export function inTargets(url: string, targets: string[]): boolean {
   const m = ISSUE_URL.exec(url);
   if (!m) return false;
   const repo = `${m[1]}/${m[2]}`.toLowerCase();
-  return targets.some((t) => (t.includes("/") ? t.toLowerCase() === repo : t.toLowerCase() === m[1].toLowerCase()));
+  return targets.some((t) => t === "@me" || (t.includes("/") ? t.toLowerCase() === repo : t.toLowerCase() === m[1].toLowerCase()));
 }
 
 /**
@@ -114,9 +115,9 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
   const found = new Map<string, Found>();
   const warnings: string[] = [];
   for (const t of targets) {
-    const queries = t.includes("/")
-      ? [`is:open repo:${t}`]
-      : [`is:open org:${t} assignee:${login}`, `is:open is:pr org:${t} review-requested:${login}`];
+    // Everything you opened (issues and PRs, drafts too), is assigned to you, or waits on your review.
+    const mine = (scope: string) => [`is:open ${scope}author:${login}`, `is:open ${scope}assignee:${login}`, `is:open is:pr ${scope}review-requested:${login}`];
+    const queries = t === "@me" ? mine("") : t.includes("/") ? [`is:open repo:${t}`] : mine(`org:${t} `);
     for (const q of queries) {
       // ponytail: first 100 results per query; page when a repo has more open issues than that.
       const res = await fetch(`https://api.github.com/search/issues?per_page=100&q=${encodeURIComponent(q)}`, { headers: h });
@@ -124,8 +125,8 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
         if (!warnings.includes(t)) warnings.push(t);
         continue;
       }
-      for (const it of ((await res.json()) as { items?: { html_url: string; title: string; number: number }[] }).items ?? [])
-        found.set(it.html_url.toLowerCase(), { url: it.html_url, title: it.title, number: it.number });
+      for (const it of ((await res.json()) as { items?: { html_url: string; title: string; number: number; draft?: boolean }[] }).items ?? [])
+        found.set(it.html_url.toLowerCase(), { url: it.html_url, title: it.title, number: it.number, draft: it.draft });
     }
   }
 
@@ -164,26 +165,30 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
   if (boardId) {
     const issues = board.items.flatMap((i) => {
       const url = i.kind === "link" ? /https:\/\/github\.com\/\S+/i.exec(i.text)?.[0] : undefined;
-      const m = url ? /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)$/i.exec(url) : null;
-      if (!m || !found.has(url!.toLowerCase())) return [];
-      return [{ itemId: i.id, repo: `${m[1]}/${m[2]}`, issue: Number(m[3]), title: found.get(url!.toLowerCase())!.title, url: url! }];
+      const m = url ? /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)$/i.exec(url) : null;
+      const f = m && found.get(url!.toLowerCase());
+      if (!f) return [];
+      return [{ itemId: i.id, repo: `${m[1]}/${m[2]}`, pr: m[3].toLowerCase() === "pull", n: Number(m[4]), title: f.title, url: url!, draft: f.draft }];
     });
     await ensureIssueTasks(accountId, boardId, issues);
   }
   return { added, updated, closed, warnings };
 }
 
-/** One task per pinned open issue: reuses a board task already tracking that repo#issue (attaching the pin), else makes one. */
-async function ensureIssueTasks(accountId: string, boardId: string, issues: { itemId: string; repo: string; issue: number; title: string; url: string }[]) {
+/** One task per pinned open issue or PR: reuses a board task already tracking it (attaching the pin), else makes one. */
+async function ensureIssueTasks(accountId: string, boardId: string, issues: { itemId: string; repo: string; pr: boolean; n: number; title: string; url: string; draft?: boolean }[]) {
   if (!issues.length) return;
   const tasks = await listTasks(accountId, { boardId });
   for (const it of issues) {
-    const ex = tasks.find((t) => t.github?.issue === it.issue && t.github.repo.toLowerCase() === it.repo.toLowerCase());
+    const ex = tasks.find((t) => (it.pr ? t.github?.pr : t.github?.issue) === it.n && t.github!.repo.toLowerCase() === it.repo.toLowerCase());
     if (!ex) {
-      const t = await createTask(accountId, { boardId, itemId: it.itemId, title: `#${it.issue} ${it.title}`.slice(0, 500), src: "github", github: { repo: it.repo, issue: it.issue, url: it.url } });
+      const github = it.pr ? { repo: it.repo, pr: it.n, url: it.url, draft: !!it.draft, state: "open" as const } : { repo: it.repo, issue: it.n, url: it.url };
+      const t = await createTask(accountId, { boardId, itemId: it.itemId, title: `${it.pr ? "PR " : ""}#${it.n} ${it.title}`.slice(0, 500), src: "github", github });
       if (t) tasks.push(t);
     } else if (!ex.itemId) {
       await updateTask(accountId, ex.id, { itemId: it.itemId });
+    } else if (it.pr && ex.github && ex.github.draft !== !!it.draft) {
+      await updateTask(accountId, ex.id, { github: { ...ex.github, draft: !!it.draft } });
     }
   }
 }
@@ -195,6 +200,8 @@ if (process.env.GITHUB_SELFCHECK) {
   };
   eq(cleanTargets("https://github.com/MeadowCognition/meadow.git\nSignalor\n signalor \n"), ["MeadowCognition/meadow", "Signalor"]);
   eq(cleanTargets("bad org!"), null);
+  eq(cleanTargets("@me\nsignalor"), ["@me", "signalor"]);
+  eq(inTargets("https://github.com/anyone/thing/pull/2", ["@me"]), true);
   eq(inTargets("https://github.com/meadowcognition/meadow/issues/4", ["MeadowCognition/meadow"]), true);
   eq(inTargets("https://github.com/Signalor/web/pull/9", ["signalor"]), true);
   eq(inTargets("https://github.com/Other/web/pull/9", ["signalor"]), false);

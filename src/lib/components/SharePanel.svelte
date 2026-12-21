@@ -217,8 +217,8 @@
 
     <h2>GitHub</h2>
     <p class="account-muted">
-      Repos (<code>owner/repo</code>: every open issue and PR) or orgs (<code>org</code>: issues assigned to you and PRs
-      waiting on your review), one per line. <strong>Sync GitHub</strong> on the board pins them as links; each person syncs with
+      Repos (<code>owner/repo</code>: every open issue and PR) or orgs (<code>org</code>: open issues and PRs, drafts
+      included, that you opened or are assigned, plus PRs waiting on your review), or <code>@me</code> for all of that across GitHub, one per line. <strong>Sync GitHub</strong> on the board pins them as links; each person syncs with
       their own token from the Account page.
     </p>
     <form

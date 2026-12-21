@@ -6,6 +6,7 @@ import { contactNames } from "#lib/accounts/contacts";
 import { accountsReady } from "#lib/accounts/db";
 import { itemRefs } from "#lib/accounts/itemRefs";
 import { listColumns, listTasks } from "#lib/accounts/sheets";
+import { liftAllTodos, todoTies } from "#lib/accounts/todos";
 
 /** Every task the account can see, the Tasks sheet's columns, and what its pickers offer. */
 export const load: PageServerLoad = async () => {
@@ -14,11 +15,14 @@ export const load: PageServerLoad = async () => {
   if (cfg.mode !== "on" || !(await accountsReady())) return { unavailable: true as const };
   const account = await currentAccount();
   if (!account) redirect(307, "/login");
-  const [tasks, columns, people, items] = await Promise.all([
+  // Every to-do card's lines become tasks first, so this is the one list of them all.
+  await liftAllTodos(account.id);
+  const [tasks, columns, people, items, ties] = await Promise.all([
     listTasks(account.id),
     listColumns(account.id, "tasks"),
     contactNames(account.id),
     itemRefs(account.id),
+    todoTies(account.id),
   ]);
-  return { unavailable: false as const, tasks, columns, people: people.map((p) => p.name), items };
+  return { unavailable: false as const, tasks, columns, people: people.map((p) => p.name), items, ties };
 };

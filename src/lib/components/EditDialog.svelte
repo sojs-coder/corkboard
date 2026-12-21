@@ -3,6 +3,8 @@
   import { todoParts } from "./text";
   import { NOTE_COLORS, type Item, type NoteColor } from "#lib/types";
 
+  export type TaskChanges = { update: { id: string; title: string; status?: "todo" | "done" }[]; remove: string[] };
+
   const LABEL: Record<Item["kind"], string> = {
     note: "Note",
     card: "Card (first line is the title)",
@@ -15,11 +17,14 @@
 
   let {
     item,
+    cardTasks = [],
     onSave,
     onCancel,
   }: {
     item: Item;
-    onSave: (patch: Partial<Item>) => void;
+    /** A to-do card's tasks (its list): shown as rows, changes come back in onSave's second argument. */
+    cardTasks?: { id: string; title: string; status: string }[];
+    onSave: (patch: Partial<Item>, changes?: TaskChanges) => void;
     onCancel: () => void;
   } = $props();
 
@@ -36,7 +41,15 @@
   // svelte-ignore state_referenced_locally
   const parsed = todoParts(item.text);
   let title = $state(parsed.title === "To do" && !parsed.tasks.length ? "" : parsed.title);
-  let tasks = $state(parsed.tasks.length ? parsed.tasks.map((t) => ({ text: t.text, done: t.done })) : [{ text: "", done: false }]);
+  type Row = { id?: string; text: string; done: boolean };
+  // svelte-ignore state_referenced_locally
+  const before = new Map(cardTasks.map((t) => [t.id, t]));
+  const seeded: Row[] = [
+    // svelte-ignore state_referenced_locally
+    ...cardTasks.map((t) => ({ id: t.id, text: t.title, done: t.status === "done" })),
+    ...parsed.tasks.map((t) => ({ text: t.text, done: t.done })),
+  ];
+  let tasks = $state<Row[]>(seeded.length ? seeded : [{ text: "", done: false }]);
   let taskList: HTMLUListElement | undefined = $state();
 
   const focusTask = async (i: number) => {
@@ -52,8 +65,21 @@
     if (!tasks.length) tasks.push({ text: "", done: false });
     focusTask(Math.max(0, i - 1));
   };
+  // New rows go back as lines (the server makes them tasks); existing ones as changes.
   const todoText = () =>
-    [title.trim() || "To do", ...tasks.filter((t) => t.text.trim()).map((t) => `${t.done ? "[x]" : "-"} ${t.text.trim()}`)].join("\n");
+    [title.trim() || "To do", ...tasks.filter((t) => !t.id && t.text.trim()).map((t) => `${t.done ? "[x]" : "-"} ${t.text.trim()}`)].join("\n");
+  function taskChanges(): TaskChanges {
+    const kept = new Map(tasks.filter((t) => t.id).map((t) => [t.id!, t]));
+    const update: TaskChanges["update"] = [];
+    for (const [id, t] of kept) {
+      if (!t.text.trim()) continue;
+      const was = before.get(id)!;
+      const status = t.done !== (was.status === "done") ? (t.done ? "done" : "todo") : undefined;
+      const title = t.text.trim().slice(0, 300);
+      if (status || title !== was.title) update.push({ id, title, ...(status ? { status } : {}) });
+    }
+    return { update, remove: [...before.keys()].filter((id) => !kept.has(id) || !kept.get(id)!.text.trim()) };
+  }
   function onTaskKey(e: KeyboardEvent, i: number) {
     if (e.key === "Enter" && !(e.metaKey || e.ctrlKey)) {
       e.preventDefault();
@@ -72,7 +98,7 @@
     el.setSelectionRange(el.value.length, el.value.length);
   });
 
-  const save = () => onSave(item.kind === "note" ? { text, color } : { text: isTodo ? todoText() : text });
+  const save = () => (isTodo ? onSave({ text: todoText() }, taskChanges()) : onSave(item.kind === "note" ? { text, color } : { text }));
 
   function onkeydown(e: KeyboardEvent) {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) save();

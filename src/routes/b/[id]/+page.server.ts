@@ -8,6 +8,7 @@ import { contactNames } from "#lib/accounts/contacts";
 import { itemRefs } from "#lib/accounts/itemRefs";
 import { listColumns, listTasks } from "#lib/accounts/sheets";
 import { isId } from "#lib/validate";
+import { liftBoardTodos } from "#lib/accounts/todos";
 
 /** One board, for its members only; anyone else gets a plain 404. */
 export const load: PageServerLoad = async ({ params }) => {
@@ -21,6 +22,8 @@ export const load: PageServerLoad = async ({ params }) => {
   const boards = found ? await listBoards(account.id) : [];
   const info = boards.find((b) => b.id === id);
   if (!found || !info) error(404, "Not found");
+  // To-do cards written before their lines were tasks: lift them before tasks load.
+  await liftBoardTodos(account.id, id, (await found.store.getBoard()).items);
   const [columns, tasks, people, refs] = await Promise.all([
     listColumns(account.id, `board:${id}`),
     listTasks(account.id, { boardId: id }),
