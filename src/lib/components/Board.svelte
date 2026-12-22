@@ -28,6 +28,7 @@
   import { api, ApiError, newId, send } from "./api";
   import { firstUrl, toggleTodo } from "./text";
   import { autoLayout } from "./layout";
+  import { offCork } from "#lib/pins";
   import { MAX_TEXT } from "#lib/validate";
 
   interface View {
@@ -138,6 +139,9 @@
   let items = $state.raw<Record<string, Item>>(Object.fromEntries(initial.items.map((i) => [i.id, i])));
   // svelte-ignore state_referenced_locally
   let links = $state.raw<Link[]>(initial.links);
+  // Closed GitHub pins stay in the sheet; on the cork they only show when tied or picked.
+  const off = $derived(offCork(Object.values(items), links));
+  const onCork = $derived(Object.values(items).filter((i) => !off.has(i.id)));
   let view = $state.raw<View>({ x: 0, y: 0, s: 0.5 });
   let selected = $state<string | null>(null);
   let selectedLink = $state<string | null>(null);
@@ -186,7 +190,7 @@
 
   /** Lays the board out as a graph: most-tied items in the middle. Moves everything, so it asks first. */
   const organize = () => {
-    const list = Object.values(items);
+    const list = onCork;
     if (list.length < 2) return;
     if (!confirm("Rearrange the whole board, with the most-connected things in the middle?")) return;
     const pos = autoLayout(list, links);
@@ -203,7 +207,7 @@
 
   const fit = () => {
     const el = container;
-    const list = Object.values(items);
+    const list = onCork;
     if (!el) return;
     if (!el.clientWidth) {
       needsFit = true;
@@ -1091,7 +1095,8 @@
 
   // ---------- render ----------
 
-  const sorted = $derived(Object.values(items).sort((a, b) => a.z - b.z));
+  const corkItems = $derived(selected && off.has(selected) && items[selected] ? [...onCork, items[selected]] : onCork);
+  const sorted = $derived([...corkItems].sort((a, b) => a.z - b.z));
   const sel = $derived(selected ? (items[selected] ?? null) : null);
   const editItem = $derived(editing ? (newDraft?.item ?? items[editing]) : null);
   const visibleDraft = $derived(draftString ?? (connectionDrop ? { from: connectionDrop.from, end: connectionDrop.at } : null));
@@ -1216,7 +1221,7 @@
         {/each}
       </div>
       <Strings {items} {links} {selectedLink} draft={visibleDraft} />
-      {#if boardId}<RelStrings {items} columns={cols} />{/if}
+      {#if boardId}<RelStrings items={Object.fromEntries(corkItems.map((i) => [i.id, i]))} columns={cols} />{/if}
       <div class="layer-pins">
         {#each sorted as it (it.id)}
           {@const p = pinPoint(it)}

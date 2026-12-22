@@ -4,6 +4,7 @@ export { canStoreTokens };
 import type { BoardStore } from "../store/types";
 import type { Item } from "../types";
 import { placeNew } from "../mcp/board";
+import { layoutPins, slotAt } from "../pins";
 import { BoardDbStore } from "../store/account";
 import { pool } from "./db";
 import { createTask, listTasks, updateTask, type TaskInput } from "./sheets";
@@ -159,12 +160,15 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
   for (const [key, f] of found) {
     const ex = pinned.get(key);
     if (!ex) {
-      const item = { ...placeNew(board, randomUUID(), { kind: "link", text: linkText(f) }), updatedAt: now };
+      const placed = placeNew(board, randomUUID(), { kind: "link", text: linkText(f) });
+      const item: Item = { ...placed, slot: slotAt(placed.x, placed.y), updatedAt: now };
       await store.putItem(item);
       board.items.push(item);
+      pinned.set(key, item);
       added++;
     } else if (ex.text !== linkText(f) || ex.closed) {
       await store.patchItem(ex.id, { text: linkText(f), closed: false, updatedAt: now });
+      Object.assign(ex, { text: linkText(f), closed: false });
       updated++;
     }
   }
@@ -176,9 +180,14 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
     const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/issues/${n}`, { headers: h });
     if (res.ok && ((await res.json()) as { state: string }).state === "closed") {
       await store.patchItem(ex.id, { closed: true, updatedAt: now });
+      ex.closed = true;
       closed++;
     }
   }
+  // Open pins in one block, newest first; closed ones leave the cork.
+  const num = (url: string) => Number(ISSUE_URL.exec(url)![3]);
+  const mine = [...pinned].filter(([key]) => inTargets(key, targets)).sort(([a], [b]) => num(b) - num(a) || a.localeCompare(b)).map(([, i]) => i);
+  for (const [id, pos] of layoutPins(board.items, board.links, mine)) await store.patchItem(id, pos);
   if (boardId) {
     const issues = board.items.flatMap((i) => {
       const url = i.kind === "link" ? /https:\/\/github\.com\/\S+/i.exec(i.text)?.[0] : undefined;

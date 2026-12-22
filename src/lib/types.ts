@@ -43,6 +43,8 @@ export interface Item {
   f?: import("./sheets").Fields;
   /** A synced GitHub issue or PR that has since closed. */
   closed?: boolean;
+  /** "x,y" where the GitHub sync last put this pin; once it's elsewhere, someone moved it and the sync leaves it there. */
+  slot?: string;
   fileId?: string;
   fileName?: string;
   mime?: string;

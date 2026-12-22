@@ -1,6 +1,7 @@
 import { createHash } from "crypto";
 import { type Board, type Contact, type Item, type Link, NOTE_COLORS, type NoteColor, PIN_COLORS, type PinColor } from "../types";
 import { MAX_TEXT } from "../validate";
+import { offCork } from "../pins";
 import { linkParts, todoParts } from "../components/text";
 
 /**
@@ -400,18 +401,20 @@ export function placeNew(board: Board, id: string, input: NewPinned): Item {
   const paper = input.kind === "note";
   const { w, h } = input.size ?? defaultSize(input.kind, input.text);
   const gap = 40;
+  const off = offCork(board.items, board.links);
+  const seen = board.items.filter((i) => !off.has(i.id));
   let x = 0;
   let y = 0;
   const near = input.nearId ? board.items.find((i) => i.id === input.nearId) : undefined;
   if (near) {
     x = near.x + near.w + gap;
     y = near.y;
-  } else if (board.items.length) {
-    x = Math.max(...board.items.map((i) => i.x + i.w)) + gap * 2;
-    y = Math.min(...board.items.map((i) => i.y));
+  } else if (seen.length) {
+    x = Math.max(...seen.map((i) => i.x + i.w)) + gap * 2;
+    y = Math.min(...seen.map((i) => i.y));
   }
   const overlaps = (px: number, py: number) =>
-    board.items.some((i) => px < i.x + i.w + 10 && px + w + 10 > i.x && py < i.y + i.h + 10 && py + h + 10 > i.y);
+    seen.some((i) => px < i.x + i.w + 10 && px + w + 10 > i.x && py < i.y + i.h + 10 && py + h + 10 > i.y);
   for (let tries = 0; tries < 200 && overlaps(x, y); tries++) y += 40;
   const r = hash(id);
   const tilt = (((r % 61) - 30) / 10) * (paper ? 1 : 0.5);
