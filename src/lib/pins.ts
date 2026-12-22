@@ -1,3 +1,4 @@
+import type { Task } from "./sheets";
 import type { Item, Link } from "./types";
 
 /** A closed GitHub pin nobody tied to anything: listed in the sheet, off the cork. */
@@ -58,6 +59,18 @@ export function layoutPins(items: Item[], links: Pick<Link, "from" | "to">[], gi
   return out;
 }
 
+/**
+ * What a task does when its issue or PR closes or reopens on GitHub: closing
+ * finishes it, reopening undoes only what closing did. Null: nothing.
+ */
+export function followGithub(t: Pick<Task, "status" | "github">, closed: boolean): Pick<Task, "status" | "github"> | null {
+  const g = t.github;
+  if (!g || !!g.closed === closed) return null;
+  // With both an issue and a PR, the issue decides and `state` describes the PR.
+  const state = g.issue && g.pr ? g.state : closed ? "closed" : "open";
+  return { status: closed ? "done" : t.status === "done" ? "todo" : t.status, github: { ...g, state, closed } };
+}
+
 // Self-check: PINS_SELFCHECK=1 node src/lib/pins.ts
 if (typeof process !== "undefined" && process.env?.PINS_SELFCHECK) {
   const ok = (v: unknown, what: string) => { if (!v) throw new Error(what); };
@@ -77,5 +90,11 @@ if (typeof process !== "undefined" && process.env?.PINS_SELFCHECK) {
   const p = { x: gh[3].x, y: gh[3].y };
   apply();
   ok(gh[3].x === p.x && gh[3].y === p.y, "a dragged pin stays");
+  const pr = { status: "todo" as const, github: { repo: "a/b", pr: 1, state: "open" as const } };
+  const shut = followGithub(pr, true)!;
+  ok(followGithub(pr, false) === null && shut.status === "done" && shut.github!.state === "closed", "closing finishes the task");
+  ok(followGithub({ ...shut, status: "todo" }, true) === null, "reopened by hand stays open");
+  ok(followGithub(shut, false)!.status === "todo", "reopened on GitHub comes back");
+  ok(followGithub({ status: "done", github: pr.github }, false) === null, "finished by hand stays done");
   console.log("pins self-check ok");
 }

@@ -144,6 +144,7 @@ export async function refreshTaskGithub(accountId: string, task: Task): Promise<
   }
   next.bodyHash = g.bodyHash;
   next.links = g.links;
+  next.closed = g.closed;
   for (const k of Object.keys(next) as (keyof TaskGithub)[]) if (next[k] === undefined) delete next[k];
   if (JSON.stringify(next) === JSON.stringify(g)) return task;
   return (await updateTask(accountId, task.id, { github: next })) ?? task;

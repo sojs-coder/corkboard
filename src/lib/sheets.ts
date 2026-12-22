@@ -43,6 +43,8 @@ export interface TaskGithub {
   bodyHash?: string;
   /** Pins the sync put in each account's "Linked PRs" column, so links added or removed by hand stay that way. */
   links?: Record<string, string[]>;
+  /** The sync saw this close and finished the task. Set once, so a task reopened here by hand stays open. */
+  closed?: boolean;
 }
 
 /** The Google Tasks copy of a task, for two-way sync. */

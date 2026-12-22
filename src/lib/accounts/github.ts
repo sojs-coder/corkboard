@@ -4,7 +4,7 @@ export { canStoreTokens };
 import type { BoardStore } from "../store/types";
 import type { Item } from "../types";
 import { placeNew } from "../mcp/board";
-import { layoutPins, slotAt } from "../pins";
+import { followGithub, layoutPins, slotAt } from "../pins";
 import { BoardDbStore } from "../store/account";
 import { pool } from "./db";
 import { createTask, listTasks, updateTask, type TaskInput } from "./sheets";
@@ -205,6 +205,27 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
       if (m) pins.set(refKey(`${m[1]}/${m[2]}`, m[3]), i.id);
     }
     await describeAndLink(accountId, tasks, issues, pins);
+
+    // Tasks follow their issue or PR: closed there, done here.
+    const open = new Set([...found.keys()].flatMap((url) => { const m = ISSUE_URL.exec(url); return m ? [refKey(`${m[1]}/${m[2]}`, m[3])] : []; }));
+    const shut = new Set(board.items.filter((i) => i.closed).map((i) => i.id));
+    for (const t of await listTasks(accountId, { boardId })) {
+      const g = t.github, n = g?.issue ?? g?.pr;
+      if (!g || !n || !inTargets(`https://github.com/${g.repo}/issues/${n}`, targets)) continue;
+      const ref = refKey(g.repo, n), pin = pins.get(ref);
+      let isClosed = !open.has(ref) && !!pin && shut.has(pin);
+      if (!open.has(ref) && !isClosed) {
+        // Its pin was deleted: ask GitHub, unless that's already been answered. Any doubt leaves the task alone.
+        if (pin || g.closed || checks++ >= 50) continue;
+        const res = await fetch(`https://api.github.com/repos/${g.repo}/issues/${n}`, { headers: h });
+        if (!res.ok || ((await res.json()) as { state: string }).state !== "closed") continue;
+        isClosed = true;
+      }
+      const patch = followGithub(t, isClosed);
+      const saved = patch && (await updateTask(accountId, t.id, patch));
+      // The Google Tasks copy has to follow too.
+      if (saved && saved.status !== t.status) await afterTaskChange(accountId, saved, "updated");
+    }
   }
   return { added, updated, closed, warnings };
 }
