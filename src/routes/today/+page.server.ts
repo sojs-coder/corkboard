@@ -4,6 +4,7 @@ import { currentAccount } from "#lib/access";
 import { accountsConfig } from "#lib/accounts/config";
 import { people } from "#lib/accounts/contacts";
 import { accountsReady } from "#lib/accounts/db";
+import { pulledPrs } from "#lib/accounts/github";
 import { listSessions } from "#lib/accounts/sessions";
 import { listTasks } from "#lib/accounts/sheets";
 import { contactKey } from "#lib/contacts";
@@ -26,8 +27,7 @@ function within<T>(p: Promise<T>, ms: number, fallback: T, what: string): Promis
 
 /**
  * One screen for the day: calendar events around now (the browser picks
- * today's in its own time zone), open tasks, Claude sessions with a PR to
- * review, unread mail from People and who's going cold.
+ * today's in its own time zone), open tasks, open pull requests, unread mail from People and who's going cold.
  */
 export const load: PageServerLoad = async () => {
   const cfg = accountsConfig();
@@ -38,10 +38,11 @@ export const load: PageServerLoad = async () => {
   const id = account.id;
 
   const configured = googleConfigured();
-  const [ppl, allTasks, sessions, gaccounts] = await Promise.all([
+  const [ppl, allTasks, sessions, pulls, gaccounts] = await Promise.all([
     people(id),
     listTasks(id),
     listSessions(id, 60),
+    pulledPrs(id),
     configured ? googleAccounts(id).catch(() => []) : Promise.resolve([]),
   ]);
   const emails = personEmails(ppl);
@@ -75,13 +76,24 @@ export const load: PageServerLoad = async () => {
       github: t.github ? { repo: t.github.repo, issue: t.github.issue ?? null, pr: t.github.pr ?? null, url: t.github.url ?? null } : null,
     }));
 
-  // A Claude session whose task has an open PR is waiting on a review.
-  const seen = new Set<string>();
-  const reviews = sessions.flatMap((s) => {
-    const t = s.task, g = t?.github;
-    if (!t || t.status === "done" || !g?.pr || g.state !== "open" || seen.has(t.id)) return [];
-    seen.add(t.id);
-    return [{ taskId: t.id, title: t.title, session: s.url, pr: g.pr, prUrl: g.url ?? null, ci: g.ci ?? null, review: g.review ?? null, draft: !!g.draft }];
+  // Every open PR in the tracked repos, plus those of Claude sessions in repos no board tracks.
+  const prKey = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`;
+  const prTasks = new Map(allTasks.flatMap((t) => (t.github?.pr ? [[prKey(t.github.repo, t.github.pr), t.github] as const] : [])));
+  const sessionOf = new Map<string, string>(); // newest first, so the first one stays
+  const extra: { repo: string; n: number; title: string; url: string }[] = [];
+  const pinned = new Set(pulls.map((p) => prKey(p.repo, p.n)));
+  for (const s of sessions) {
+    const g = s.task?.github;
+    if (!s.task || !g?.pr) continue;
+    const k = prKey(g.repo, g.pr);
+    if (sessionOf.has(k)) continue;
+    sessionOf.set(k, s.url);
+    if (!pinned.has(k) && s.task.status !== "done" && g.state === "open")
+      extra.push({ repo: g.repo, n: g.pr, title: s.task.title, url: g.url ?? `https://github.com/${g.repo}/pull/${g.pr}` });
+  }
+  const reviews = [...pulls.filter((p) => !p.closed), ...extra].map((p) => {
+    const k = prKey(p.repo, p.n), g = prTasks.get(k);
+    return { key: k, title: p.title, repo: p.repo, pr: p.n, prUrl: p.url, session: sessionOf.get(k) ?? null, ci: g?.ci ?? null, review: g?.review ?? null, draft: !!g?.draft };
   });
 
   // People, keyed for matching attendees and senders by email.

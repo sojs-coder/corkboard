@@ -273,6 +273,32 @@ async function describeAndLink(accountId: string, tasks: Task[], issues: Issue[]
   }
 }
 
+export type PullPin = { repo: string; n: number; title: string; url: string; closed: boolean };
+
+/**
+ * Every PR the sync has pinned on the account's boards, newest number first,
+ * once each. The pin, not the task, is what the sync marks closed.
+ */
+export async function pulledPrs(accountId: string): Promise<PullPin[]> {
+  const r = await pool().query<{ text: string; closed: boolean; github: string[] }>(
+    `select i.data->>'text' as text, coalesce(i.data->>'closed', '') = 'true' as closed, b.github
+     from cb_items i join cb_boards b on b.id = i.board_id join cb_board_members m on m.board_id = b.id
+     where m.account_id = $1 and cardinality(b.github) > 0 and i.data->>'kind' = 'link' and i.data->>'text' ~* 'https://github\\.com/[^/]+/[^/]+/pull/'`,
+    [accountId],
+  );
+  const out = new Map<string, PullPin>();
+  for (const x of r.rows) {
+    const url = /https:\/\/github\.com\/\S+/i.exec(x.text)?.[0] ?? "";
+    const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)$/i.exec(url);
+    if (!m || !inTargets(url, x.github)) continue;
+    const key = url.toLowerCase();
+    // Two boards can pin one PR; if either saw it close, it's closed.
+    const closed = x.closed || !!out.get(key)?.closed;
+    out.set(key, { repo: m[1], n: Number(m[2]), title: x.text.split("\n")[0].replace(/^#\d+\s+/, ""), url, closed });
+  }
+  return [...out.values()].sort((a, b) => a.repo.localeCompare(b.repo) || b.n - a.n);
+}
+
 // ---- background -----------------------------------------------------------
 
 /**

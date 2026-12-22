@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { page } from "$app/state";
-  import { invalidate } from "$app/navigation";
+  import { invalidate, invalidateAll } from "$app/navigation";
   import Shell from "#lib/components/Shell.svelte";
   import Unavailable from "#lib/components/Unavailable.svelte";
+  import PersonChip from "#lib/components/email/PersonChip.svelte";
   import { send } from "#lib/components/api";
   import { contactKey } from "#lib/contacts";
   import type { Nav } from "#lib/accounts/sheets";
@@ -81,6 +82,12 @@
     touched = true;
   }
   const guests = (e: Ev) => e.attendees.map((a) => ({ ...a, person: byEmail.get(a.email) ?? null }));
+  // Shown until the reload brings the new person in.
+  let added = $state(new Map<string, string>());
+  function onAdded(email: string, name: string) {
+    added = new Map(added).set(email, name);
+    invalidateAll();
+  }
   const tasksWith = (names: string[]) => {
     const keys = new Set(names.map(contactKey));
     return tasks.filter((t) => t.people.some((p) => keys.has(contactKey(p))));
@@ -215,7 +222,8 @@
                       {#if g.person}
                         {@render pchip(g.person.name, g.person.lastAt ? `talked ${ago(g.person.lastAt)}` : "no mail yet")}
                       {:else}
-                        <span class="pp"><i>{initials(g.name ?? g.email)}</i>{g.name ?? g.email}<span class="w"> · not in people</span></span>
+                        <span class="pp"><i>{initials(g.name ?? g.email)}</i>{g.name ?? g.email}</span>
+                        <PersonChip addr={{ name: g.name ?? "", email: g.email }} known={added} boards={[...boards.values()]} {onAdded} />
                       {/if}
                     {:else}
                       <span class="pline">Just you.</span>
@@ -267,21 +275,21 @@
           <p class="quiet">Nothing due. <a href="/tasks">All tasks</a></p>
         {/each}
 
-        <h2>Claude sessions · review<small>{d.reviews.length}</small></h2>
-        {#each d.reviews as r (r.taskId)}
+        <h2>Pull requests · open<small>{d.reviews.length}</small></h2>
+        {#each d.reviews as r (r.key)}
           <div class="review">
             <div class="tt">{r.title}
               <div class="sub">
-                <span class="gh">PR #{r.pr}{r.draft ? " draft" : ""}</span>
+                <span class="gh" title={r.repo}>{r.repo.split("/")[1]} #{r.pr}{r.draft ? " draft" : ""}</span>
                 {#if r.ci}<span class="gh" class:ok={r.ci === "passing"} class:bad={r.ci === "failing"}>CI {r.ci}</span>{/if}
                 {#if r.review}<span class="gh">{r.review.replace(/_/g, " ").toLowerCase()}</span>{/if}
               </div>
             </div>
-            <a class="tbtn" href={r.session} target="_blank" rel="noopener noreferrer">Session</a>
-            {#if r.prUrl}<a class="tbtn dark" href={r.prUrl} target="_blank" rel="noopener noreferrer">Review</a>{/if}
+            {#if r.session}<a class="tbtn" href={r.session} target="_blank" rel="noopener noreferrer">Session</a>{/if}
+            <a class="tbtn dark" href={r.prUrl} target="_blank" rel="noopener noreferrer">Review</a>
           </div>
         {:else}
-          <p class="quiet">No pull requests waiting. <a href="/sessions">Sessions</a></p>
+          <p class="quiet">No open pull requests in the repos your boards track.</p>
         {/each}
       </section>
 
