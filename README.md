@@ -135,15 +135,17 @@ carry an `Origin` header (browsers) are refused with 403 unless that exact
 origin is in `MCP_ALLOWED_ORIGINS`, and no CORS headers are sent.
 
 **What a key can do.** Whoever holds it can read every note, card, caption,
-file name and string on the board, add notes and cards, and tie strings.
-It can't edit, move or remove anything, upload, download file contents,
-import, or open links.
+file name and string on the board, and the contents of attached photos and
+files (only through `get_item_attachment`). It can also add items, including
+uploads, edit and move them, tick to-do tasks, tie and untie strings, and
+delete items. It can't import or open links.
 
 | Tool | |
 | --- | --- |
 | `list_boards` | The boards the credential can open (owned and shared), with role, member count and which is the default. Read-only. |
 | `search_items` | Find items by title, body, label or file name; a blank query lists the whole board. Up to 50 per page (`offset` for more), with total count. Read-only. |
-| `get_item` | One item's full stored text, card title/body, file name and type (never contents), and up to `max_strings` (1–200, default 50) of its strings, with `stringsTotal` and `stringsTruncated`. Read-only. |
+| `get_item` | One item's full stored text, card title/body, file name and type (not the contents), and up to `max_strings` (1–200, default 50) of its strings, with `stringsTotal` and `stringsTruncated`. Read-only. |
+| `get_item_attachment` | The contents of one photo or file item, as image or file content (a photo comes as a small preview when there is one). `get_item` leaves this out so large files don't fill the client's context; ask for it only when needed. Read-only. |
 | `get_connections` | Items tied by string within N hops (1–6, up to 200 items) with shortest hop counts, and up to `max_edges` strings between them (1–500, default 200; parallel strings each count), nearest first. `itemsTruncated` and `edgesTruncated` are reported separately, with totals. Read-only. |
 | `pin_item` | Add a note, card, to-do, link, contact, or an uploaded photo/file (base64); returns its id. Placed beside `near_id` or right of everything, at the app's default size. |
 | `update_item` | Edit an item's text, contact details, position, size, rotation or colors. |

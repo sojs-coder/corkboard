@@ -173,7 +173,8 @@ export function createBoardServer(scope: BoardScope): McpServer {
         "into title = first line and body = the rest; for a to-do, its title and every task with its text, done " +
         "state and line number; for a link, its url), color, position, and up to `max_strings` of the strings " +
         "tied to it, ordered by string id, with stringsTotal/stringsReturned/stringsTruncated. For photos " +
-        `and files, returns the attachment as image or file content. ${DATA_NOTICE}`,
+        "and files, gives the file name and type but not the contents; call get_item_attachment when the " +
+        `contents are needed. ${DATA_NOTICE}`,
       inputSchema: z.object({
         board: BOARD,
         id: ID,
@@ -192,15 +193,33 @@ export function createBoardServer(scope: BoardScope): McpServer {
         const board = await store.getBoard();
         const item = describe(board, id, max_strings);
         if (!item) return fail(`No item with id ${id}.`);
-        const source = board.items.find((candidate) => candidate.id === id)!;
-        if (!source.fileId) return ok(`Item ${id}. ${DATA_NOTICE}`, item);
+        return ok(`Item ${id}. ${DATA_NOTICE}`, item);
+      }),
+  );
+
+  server.registerTool(
+    "get_item_attachment",
+    {
+      title: "Open one item's attachment",
+      description:
+        "The contents of a photo or file item, returned as image or file content (a photo comes as a small " +
+        "320px preview when there is one). Attachments can be large, so call this only when the contents are " +
+        `needed; get_item gives the name and type. ${DATA_NOTICE}`,
+      inputSchema: z.object({ board: BOARD, id: ID }),
+      annotations: { title: "Open one item's attachment", ...READ },
+    },
+    ({ board: boardId, id }) =>
+      withBoard(boardId, async (store) => {
+        const source = (await store.getBoard()).items.find((candidate) => candidate.id === id);
+        if (!source) return fail(`No item with id ${id}.`);
+        if (!source.fileId) return fail(`Item ${id} has no attachment.`);
         const attachment =
           (source.kind === "photo" ? await store.getFile(source.fileId, 320) : null) ??
           (await store.getFile(source.fileId));
         if (!attachment) return fail(`Item ${id} has an attachment, but its file data could not be read.`);
         const data = Buffer.from(attachment.data).toString("base64");
         const image = attachment.meta.mime.startsWith("image/");
-        const details = { ...item, file: { ...item.file, contents: "returned as attachment content" } };
+        const details = { id, name: source.fileName, mime: attachment.meta.mime };
         return ok(`Item ${id}; attachment included. ${DATA_NOTICE}`, details, [
           image
             ? { type: "image", data, mimeType: attachment.meta.mime }
