@@ -15,6 +15,11 @@ create function cork_tables.ensure_account(acct text) returns void language sql 
      on t.slug=c.table_slug where t.account_id=acct on conflict do nothing;
 $f$;
 
+create function cork_tables.has_native_dependencies(rid uuid) returns boolean language sql stable as $f$
+  select exists (select 1 from cork_tables.cells v join cork_tables.columns c on c.id=v.column_id where v.row_id=rid and c.position=0)
+    or exists (select 1 from cork_tables.links l where l.source_kind='native' and rid in (l.from_row,l.to_row));
+$f$;
+
 create function cork_tables.sync_record(fam text, scp text, sid text) returns void language plpgsql as $f$
 declare
   data jsonb; custom jsonb; owner text; title text; board text; tslug text;
@@ -28,6 +33,13 @@ begin
       from public.cb_tasks t where t.account_id=scp and t.id=sid;
   end if;
   if not found then
+    -- Wait for any native FK writer before checking. A writer starting after
+    -- this lock cannot attach a new dependency to a disappearing row.
+    select r.id into rid from cork_tables.rows r join cork_tables.legacy_rows a on a.id=r.id
+      where a.family=fam and a.scope=scp and a.source_id=sid for update of r;
+    if cork_tables.has_native_dependencies(rid) then
+      raise exception using errcode='CB001',message='Cannot delete a record with table-only cells or links';
+    end if;
     delete from cork_tables.rows r using cork_tables.legacy_rows a where r.id=a.id and a.family=fam and a.scope=scp and a.source_id=sid;
     delete from cork_tables.legacy_rows where family=fam and scope=scp and source_id=sid;
     return;
@@ -190,6 +202,32 @@ begin
   return null;
 end $f$;
 
+-- Board FKs cascade project shares even while disabled. Refuse a board
+-- deletion with a native share rather than silently removing that share.
+create function cork_tables.guard_board_delete() returns trigger language plpgsql as $f$
+begin
+  if exists (select 1 from cork_tables.project_rows p where p.project_id=old.id
+    and not exists (select 1 from cork_tables.legacy_rows a where a.id=p.row_id)) then
+    raise exception using errcode='CB001',message='Cannot delete a project with native table shares';
+  end if;
+  return old;
+end $f$;
+
+-- Native edits take a key-share lock on the account before writing. An account
+-- deletion holds the conflicting lock before this row trigger runs.
+create function cork_tables.guard_account_delete() returns trigger language plpgsql as $f$
+begin
+  if exists (select 1 from cork_tables.rows r where r.account_id=old.id
+    and (not exists (select 1 from cork_tables.legacy_rows a where a.id=r.id) or cork_tables.has_native_dependencies(r.id)))
+  or exists (select 1 from cork_tables.tables t where t.account_id=old.id and
+    (t.slug not in ('people','tasks','items','quick_notes') or exists (select 1 from cork_tables.columns c where c.table_id=t.id and c.position=0))) then
+    raise exception using errcode='CB001',message='Cannot delete an account with native table data';
+  end if;
+  return old;
+end $f$;
+
+create trigger cork_guard_deletion before delete on public.cb_boards for each row execute function cork_tables.guard_board_delete();
+create trigger cork_guard_deletion before delete on public.cb_accounts for each row execute function cork_tables.guard_account_delete();
 create trigger cork_sync after insert or update or delete on public.cb_items for each row execute function cork_tables.on_item();
 create trigger cork_sync after insert or update or delete on public.cb_tasks for each row execute function cork_tables.on_task();
 create trigger cork_sync after insert or update or delete on public.cb_links for each row execute function cork_tables.on_link();
