@@ -196,8 +196,8 @@ type RawMsg = { id: string; threadId: string; labelIds?: string[]; snippet?: str
 export async function inbox(
   accountId: string,
   accounts: GoogleAccount[],
-  // `omit` hides every thread with a matching message, or one whose headers are missing.
-  opts: { q?: string; unread?: boolean; tokens?: Record<string, string>; omit?: (subject: string) => boolean },
+  // `omit` sees every message's sender and subject and can hide the whole thread.
+  opts: { q?: string; unread?: boolean; tokens?: Record<string, string>; omit?: (messages: { from: string; subject: string }[]) => boolean },
 ): Promise<{ threads: ThreadRow[]; tokens: Record<string, string>; errors: { account: string; error: string }[] }> {
   const asked = opts.tokens ? accounts.filter((a) => opts.tokens![a.id]) : accounts;
   const tokens: Record<string, string> = {};
@@ -224,8 +224,11 @@ export async function inbox(
       const msgs = t.messages ?? [];
       if (!msgs.length) return null;
       // Checked on every message before anything is taken from any of them.
-      const { omit } = opts;
-      if (omit && msgs.some((m) => !m.payload?.headers || omit(decodeWords(header(m.payload.headers, "Subject"))))) return null;
+      const heads = () => msgs.map((m) => ({
+        from: parseFrom(header(m.payload?.headers, "From")).email,
+        subject: decodeWords(header(m.payload?.headers, "Subject")),
+      }));
+      if (opts.omit?.(heads())) return null;
       const last = msgs[msgs.length - 1];
       // The latest message from someone else, so replies you sent don't hide who wrote.
       const theirs = [...msgs].reverse().find((m) => parseFrom(header(m.payload?.headers, "From")).email !== account.email) ?? last;
