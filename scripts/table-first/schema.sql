@@ -2,6 +2,15 @@
 create schema cork_tables;
 revoke all on schema cork_tables from public;
 
+-- Preview exists only for disposable fixtures. Production cutover sets live
+-- before commit. Emergency rollback sets disabled without rewriting any data.
+create table cork_tables.release_state (
+  singleton boolean primary key default true check (singleton),
+  mode text not null check (mode in ('preview','live','disabled'))
+);
+insert into cork_tables.release_state(mode) values ('preview');
+
+
 create table cork_tables.tables (
   id uuid primary key default gen_random_uuid(),
   account_id text not null,
@@ -48,10 +57,10 @@ create table cork_tables.links (
   id uuid primary key default gen_random_uuid(),
   from_row uuid not null references cork_tables.rows on delete cascade,
   to_row uuid not null references cork_tables.rows on delete cascade,
-  color text, source_kind text not null default 'native' check (source_kind in ('native','board','task')),
+  color text, source_kind text not null default 'native' check (source_kind in ('native','board')),
   source_scope text, source_id text,
   check ((source_kind='native' and source_scope is null and source_id is null and from_row<>to_row)
-    or (source_kind in ('board','task') and source_scope is not null and source_id is not null)),
+    or (source_kind='board' and source_scope is not null and source_id is not null)),
   unique (source_kind,source_scope,source_id)
 );
 create unique index table_native_link_pair on cork_tables.links(from_row,to_row) where source_kind='native';
@@ -96,6 +105,42 @@ create view cork_tables.legacy_access as
   join public.cb_tasks t on a.family='task' and (t.account_id,t.id)=(a.scope,a.source_id)
   where t.board_id is null and a.payload->>'board_id' is null;
 
+-- Definitions and values have separate writers. Read projected legacy
+-- columns from the same snapshot rather than locking or refreshing every card.
+create view cork_tables.all_columns as
+  select c.*,null::text as source_id,null::text as source_scope,null::text as source_account
+    from cork_tables.columns c
+  union all
+  select distinct (overlay(overlay(md5(r.table_id::text||':'||f.source_id) placing '5' from 13) placing '8' from 17))::uuid,
+    r.table_id, left(trim(f.payload->>'name'),80), 'legacy_'||md5(f.source_id), 100, a.family='task',
+    f.source_id,f.payload->>'scope',f.scope
+  from cork_tables.legacy_rows a join cork_tables.rows r on r.id=a.id
+  join cork_tables.legacy_fields f on f.family='column' and (
+    (a.family='item' and f.payload->>'scope'='board:'||a.scope)
+    or (a.family='task' and f.payload->>'scope'='tasks' and f.scope=r.account_id))
+  where coalesce(length(trim(f.payload->>'name')),0)>0;
+create view cork_tables.all_cells as
+  select * from cork_tables.cells
+  union all
+  select a.id,c.id,r.table_id,v.value
+  from cork_tables.legacy_rows a join cork_tables.rows r on r.id=a.id
+  join cork_tables.all_columns c on c.table_id=r.table_id and c.source_id is not null and (
+    (a.family='item' and c.source_scope='board:'||a.scope)
+    or (a.family='task' and c.source_scope='tasks' and c.source_account=r.account_id))
+  cross join lateral (select case when a.family='item' then a.payload->'f' else a.payload->'fields' end ->> c.source_id as value) v
+  where v.value is not null;
+
+-- Task/item relations span independent writers. Derive them from one MVCC
+-- snapshot of their committed projections, rather than racing two triggers.
+create view cork_tables.all_links as
+  select id,from_row,to_row,color,source_kind,source_scope,source_id from cork_tables.links
+  union all
+  select t.id,t.id,i.id,null::text,'task'::text,t.scope,t.source_id
+    from cork_tables.legacy_rows t join cork_tables.legacy_rows i
+      on i.family='item' and i.scope=t.payload->>'board_id' and i.source_id=t.payload->>'item_id'
+    join cork_tables.rows tr on tr.id=t.id join cork_tables.rows ir on ir.id=i.id
+    where t.family='task';
+
 -- Only the trusted app/provisioner writes here. Use independently authenticated
 -- database roles, never an app-pool SET ROLE session. No runtime endpoint yet.
 create table cork_tables.readers (
@@ -114,8 +159,8 @@ create view cork_read.rows with (security_barrier = true) as
     or exists (select 1 from cork_tables.legacy_access g where g.row_id=r.id and g.account_id=reader.account_id));
 create view cork_read.cells with (security_barrier = true) as
   select c.row_id, c.column_id, col.label, col.slug, c.value
-    from cork_tables.cells c join cork_read.rows r on r.id = c.row_id
-    join cork_tables.columns col on col.id = c.column_id
+    from cork_tables.all_cells c join cork_read.rows r on r.id = c.row_id
+    join cork_tables.all_columns col on col.id = c.column_id
     join cork_tables.rows base on base.id=c.row_id
     where not col.owner_only or exists (select 1 from cork_tables.readers rr where rr.role_name=session_user and rr.account_id=base.account_id);
 create view cork_read.projects with (security_barrier = true) as
@@ -126,5 +171,5 @@ create view cork_read.project_rows with (security_barrier = true) as
   select pr.project_id, pr.row_id from cork_tables.project_rows pr
     join cork_read.projects p on p.id = pr.project_id join cork_read.rows r on r.id = pr.row_id;
 create view cork_read.links with (security_barrier = true) as
-  select l.from_row, l.to_row, l.color from cork_tables.links l
+  select l.from_row, l.to_row, l.color from cork_tables.all_links l
     join cork_read.rows source on source.id = l.from_row join cork_read.rows target on target.id = l.to_row;
