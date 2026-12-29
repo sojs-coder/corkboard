@@ -8,6 +8,7 @@ import type { Account } from "./service";
 // Sign in with a one-time code sent to the account's email address.
 
 export const CODE_MINUTES = 10;
+export const CODE_SUBJECT = "Your Corkboard sign-in code";
 const CODE_DIGITS = 8;
 const CODE_TRIES = 5;
 const RESEND_SECONDS = 60;
@@ -28,8 +29,8 @@ async function accountByEmail(input: unknown): Promise<Account | null> {
 
 /**
  * How to mail this account, or null if the server can't. Resend when
- * RESEND_API_KEY and LOGIN_EMAIL_FROM are set; otherwise a Google account
- * that this account has connected (the one with the same address first).
+ * RESEND_API_KEY and LOGIN_EMAIL_FROM are set; otherwise the connected Google
+ * account with the same address. Never another one: its readers could sign in.
  */
 async function mailer(account: Account): Promise<((subject: string, body: string) => Promise<unknown>) | null> {
   const key = process.env.RESEND_API_KEY;
@@ -46,8 +47,9 @@ async function mailer(account: Account): Promise<((subject: string, body: string
     };
   }
   if (!googleConfigured()) return null;
-  const usable = (await googleAccounts(account.id)).filter((g) => g.scopes.some((s) => s.endsWith("/gmail.send")));
-  const google = usable.find((g) => normalizeEmail(g.email) === normalizeEmail(account.email)) ?? usable[0];
+  const google = (await googleAccounts(account.id)).find(
+    (g) => normalizeEmail(g.email) === normalizeEmail(account.email) && g.scopes.some((s) => s.endsWith("/gmail.send")),
+  );
   return google ? (subject, body) => send(account.id, google, { to: account.email, subject, body }) : null;
 }
 
@@ -78,7 +80,7 @@ export async function sendLoginCode(email: unknown): Promise<void> {
   );
   if (!r.rowCount) return;
   await deliver(
-    "Your Corkboard sign-in code",
+    CODE_SUBJECT,
     `Your Corkboard sign-in code is ${code}\n\nIt works once and expires in ${CODE_MINUTES} minutes. If you didn't ask for it, ignore this email.\n`,
   );
 }
