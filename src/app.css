@@ -916,6 +916,21 @@ button,
   opacity: 0.6;
 }
 
+.login-hint {
+  margin: 0;
+  font-size: 14px;
+  color: #5a4a3a;
+}
+
+.login-form button.login-alt {
+  padding: 0;
+  background: none;
+  color: #1d3f7a;
+  font-size: inherit;
+  font-weight: 400;
+  text-decoration: underline;
+}
+
 .login-error,
 .login-note {
   margin: 4px 0 0;

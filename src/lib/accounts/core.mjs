@@ -135,6 +135,16 @@ create table if not exists cb_sessions (
   revoked_at timestamptz
 );
 create index if not exists cb_sessions_account on cb_sessions (account_id);
+-- Emailed sign-in codes: one live code per account, plus its send limits.
+create table if not exists cb_login_codes (
+  account_id text primary key references cb_accounts(id) on delete cascade,
+  code_hash text not null,
+  expires_at timestamptz not null,
+  attempts int not null default 0,
+  sent_at timestamptz not null default now(),
+  window_start timestamptz not null default now(),
+  sends int not null default 1
+);
 create table if not exists cb_invites (
   id text primary key,
   token_hash text not null unique,

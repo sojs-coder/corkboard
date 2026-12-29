@@ -14,6 +14,7 @@ import { deleteRoutine, listRoutines, listSessions, refreshSessions, setRoutine,
 import { deleteGoogleCopy, syncGoogleTasks } from "../google/tasks";
 import { GoogleError, googleAccounts, googleConfigured } from "../google/auth";
 import { attachment, cleanRecipients, inbox, isGid, modifyThread, oneLine, personEmails, send, thread } from "../google/gmail";
+import { codeThreadCheck } from "../accounts/loginCodes";
 import { cleanNewEvent, createEvent, listEvents } from "../google/calendar";
 import { allowed, hit } from "../ratelimit";
 
@@ -335,7 +336,7 @@ export function registerAccountTools(server: McpServer, me: string, scope: Board
       query = `${query} from:{${emails.join(" ")}}`.trim();
     }
     const tokens = page && Object.fromEntries(Object.entries(page).filter(([k]) => isGid(k)));
-    const r = await inbox(me, accounts, { q: query || undefined, unread: filter === "unread", tokens });
+    const r = await inbox(me, accounts, { q: query || undefined, unread: filter === "unread", tokens, omit: await codeThreadCheck(me) });
     return ok(`${r.threads.length} threads. ${DATA_NOTICE}`, { threads: r.threads, page: Object.keys(r.tokens).length ? r.tokens : undefined, errors: r.errors });
   }));
 
@@ -346,6 +347,8 @@ export function registerAccountTools(server: McpServer, me: string, scope: Board
     annotations: { title: "Read an email thread", ...READ, openWorldHint: true },
   }, ({ account, id }) => google(async () => {
     const t = await thread(me, account, id);
+    const withheld = (await codeThreadCheck(me))(t.messages.map((m) => ({ from: m.from.email, subject: m.subject })));
+    if (withheld) return fail("This thread can't be shown over MCP: it may hold a sign-in code.");
     const messages = t.messages.map(({ html, unsub, ...m }) => ({ ...m, ...(m.text.trim() ? {} : { html }) }));
     return ok(`${messages.length} messages. ${DATA_NOTICE}`, { id: t.id, account, messages });
   }));
