@@ -1,6 +1,10 @@
 import { pool } from './db';
 import { z } from 'zod';
 import { isId } from '../validate';
+import { randomUUID } from 'node:crypto';
+import { BoardDbStore } from '../store/account';
+import { cleanTaskInput, createTask, updateTask } from './sheets';
+import { afterTaskChange } from './taskHooks';
 
 const label = z.string().trim().min(1).max(80);
 const id = z.uuid();
@@ -119,13 +123,81 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
     try { await client.query('rollback'); client.release(); } catch { client.release(true); }
   }
 }
+type Source = {id:string;family:'item'|'task';scope:string;source_id:string;payload:any};
+async function syncInstalled() {
+  return Boolean((await pool().query("select 1 from pg_trigger where tgname='cork_sync' and tgrelid='public.cb_tasks'::regclass")).rowCount);
+}
+async function importedSource(account: string, row: string) {
+  return (await pool().query<Source>(`select a.id,a.family,a.scope,a.source_id,a.payload from cork_tables.legacy_rows a
+    join cork_tables.rows r on r.id=a.id where a.id=$1 and r.account_id=$2
+    and exists (select 1 from cork_tables.legacy_access g where g.row_id=a.id and g.account_id=$2)`,[row,account])).rows[0];
+}
+const CONTACT_COLUMNS: Record<string,string> = {email:'email',company:'company',phone:'phone',role:'role',website:'website',notes:'description'};
+const TASK_COLUMNS: Record<string,string> = {status:'status',due:'due',hard_due:'hardDue',notes:'notes'};
+/** Without the triggers, an edit would not come back to this view, so refuse it. */
+async function writeImported(account: string, source: Source, m: z.infer<typeof mutateGrid>) {
+  if (!('row' in m) || !(await syncInstalled())) return;
+  const db = pool();
+  const done = {id:source.id};
+  const task = async (patch: Record<string,unknown>) => {
+    const input = cleanTaskInput(patch,false);
+    const saved = input && await updateTask(account,source.source_id,input);
+    if (!saved) return;
+    await afterTaskChange(account,saved,'updated');
+    return done;
+  };
+  const item = async (patch: Record<string,unknown>) =>
+    (await new BoardDbStore(db,source.scope).patchItem(source.source_id,patch)) ? done : undefined;
+  if (m.op==='rename') return source.family==='task' ? task({title:m.name}) : item({text:m.name});
+  if (m.op!=='cell') return;
+  const column = (await db.query<{slug:string;position:number}>(`select c.slug,c.position from cork_tables.columns c
+    join cork_tables.rows r on r.table_id=c.table_id where c.id=$1 and r.id=$2`,[m.column,source.id])).rows[0];
+  if (!column) return;
+  if (column.slug.startsWith('legacy_')) {
+    const custom = (await db.query<{id:string}>(`select id from public.cb_columns where 'legacy_'||md5(id)=$1 and type='text' and scope=$2`,
+      [column.slug, source.family==='task' ? 'tasks' : `board:${source.scope}`])).rows[0];
+    if (!custom) return;
+    return source.family==='task' ? task({fields:{[custom.id]:m.value || null}}) : item({f:{[custom.id]:m.value || null}});
+  }
+  if (column.position===0) {
+    // A column the user added in this view: it lives only in the table model.
+    await db.query(`insert into cork_tables.cells(row_id,column_id,table_id,value) select r.id,$2,r.table_id,$3 from cork_tables.rows r where r.id=$1
+      on conflict (row_id,column_id) do update set value=excluded.value`,[source.id,m.column,m.value]);
+    return done;
+  }
+  if (source.family==='task') return Object.hasOwn(TASK_COLUMNS,column.slug) ? task({[TASK_COLUMNS[column.slug]]:m.value}) : undefined;
+  if (column.slug==='original_text') return item({text:m.value});
+  if (source.payload?.kind!=='contact' || !Object.hasOwn(CONTACT_COLUMNS,column.slug)) return;
+  const current = (await db.query<{contact:Record<string,unknown>|null}>(`select data->'contact' as contact from public.cb_items where board_id=$1 and id=$2`,[source.scope,source.source_id])).rows[0];
+  return current ? item({contact:{...current.contact,[CONTACT_COLUMNS[column.slug]]:m.value}}) : undefined;
+}
 export async function writeGrid(account: string, m: z.infer<typeof mutateGrid>) {
   if (!tableDraftWritable()) return;
   const db = pool();
-  // The migration pilot keeps one writer for imported rows: the current app.
-  // Don't create a second editable snapshot or widen an imported row's audience.
-  if ('row' in m && (await db.query('select 1 from cork_tables.legacy_rows where id=$1',[m.row])).rowCount) return;
-  if (m.op==='link' && (await db.query('select 1 from cork_tables.legacy_rows where id in ($1,$2)',[m.from,m.to])).rowCount) return;
+  // Imported rows are edited through the app's own write paths, so both views
+  // and the Google/GitHub sync hooks see one record.
+  if ('row' in m) {
+    const source = await importedSource(account,m.row);
+    if (source) return writeImported(account,source,m);
+  }
+  if (m.op==='link') {
+    const [from,to] = [await importedSource(account,m.from), await importedSource(account,m.to)];
+    if (from && to && from.family==='item' && to.family==='item' && from.scope===to.scope && from.id!==to.id && await syncInstalled()) {
+      const exists = await db.query('select 1 from public.cb_links where board_id=$1 and from_id=$2 and to_id=$3',[from.scope,from.source_id,to.source_id]);
+      if (exists.rowCount) return;
+      await new BoardDbStore(db,from.scope).putLink({id:randomUUID(),from:from.source_id,to:to.source_id,color:'red'});
+      return {id:m.from};
+    }
+  }
+  if (m.op==='add') {
+    const tasks = await db.query("select 1 from cork_tables.tables where id=$1 and account_id=$2 and slug='tasks'",[m.table,account]);
+    if (tasks.rowCount && await syncInstalled()) {
+      const task = await createTask(account,{title:m.name,src:'you'});
+      if (!task) return;
+      await afterTaskChange(account,task,'created');
+      return (await db.query("select id from cork_tables.legacy_rows where family='task' and scope=$1 and source_id=$2",[account,task.id])).rows[0];
+    }
+  }
   switch (m.op) {
     case 'table': return (await db.query(`insert into cork_tables.tables(account_id,label,slug) select $1::text,$2,$3 where (select count(*) from cork_tables.tables where account_id=$1)<100 on conflict do nothing returning id`,[account,m.label,slug(m.label)])).rows[0];
     case 'column': return (await db.query(`insert into cork_tables.columns(table_id,label,slug) select id,$3,$4 from cork_tables.tables where id=$1 and account_id=$2 and (select count(*) from cork_tables.columns where table_id=$1)<80 on conflict do nothing returning id`,[m.table,account,m.label,slug(m.label)])).rows[0];
