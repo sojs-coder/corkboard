@@ -6,7 +6,7 @@ import { createTask, getTask, listTasks, updateTask } from "../sheets";
 import { afterTaskChange } from "../taskHooks";
 import { followGithub } from "../../pins";
 import { draftTablesReady, tableDraftWritable, writeGrid } from "../tables";
-import { ensureFeedTables } from "./schema";
+import { ensureFeedTables, withIssueLock } from "./schema";
 import { SOURCES, REPO, type Ctx } from "./sources";
 import type { Task } from "../../sheets";
 
@@ -50,8 +50,8 @@ export async function createFeed(account: string, input: z.infer<typeof addFeed>
     if (!(await githubToken(account))) return "Connect GitHub on the Account page first.";
     feed = (await db.query<Feed>(
       `insert into cb_feeds (account_id, kind, source, table_id, config) select $1, 'rows', 'github', $2, $3::jsonb
-       where not exists (select 1 from cb_feeds where account_id = $1 and kind = 'rows' and lower(config->>'repo') = lower($4)) returning *`,
-      [account, input.table, JSON.stringify({ repo: input.repo }), input.repo])).rows[0];
+       on conflict do nothing returning *`,
+      [account, input.table, JSON.stringify({ repo: input.repo })])).rows[0];
     if (!feed) return "That repository is already synced.";
   } else {
     const s = SOURCES[input.source];
@@ -110,7 +110,7 @@ function runFeed(feed: Feed): Promise<void> {
       const started = new Date();
       try {
         const ctx: Ctx = { fetch, secret: await secretFor(feed.account_id, feed.source), config: feed.config };
-        const warning = feed.kind === "rows" ? await syncIssues(feed, ctx) : await fillColumn(feed, ctx);
+        const warning = feed.kind === "rows" ? await withIssueLock(feed.account_id, () => syncIssues(feed, ctx)) : await fillColumn(feed, ctx);
         // A rows feed only moves its cursor after a clean run, so nothing is skipped.
         await pool().query("update cb_feeds set synced_at = $2, last_error = $3 where id = $1", [feed.id, started, warning]);
       } catch (err) {
@@ -137,16 +137,16 @@ async function fillColumn(feed: Feed, ctx: Ctx): Promise<string | null> {
   // ponytail: 100 distinct keys a run keeps within free rate limits; batch APIs if a table outgrows it.
   const keys = [...wanted.keys()].slice(0, 100);
   let failed = "";
-  const values: { row_id: string; value: string }[] = [];
-  const keep: string[] = [];
+  const values: { row_id: string; key: string; value: string }[] = [];
+  const keep: { row_id: string; key: string }[] = [];
   for (let i = 0; i < keys.length; i += 4) {
     await Promise.all(keys.slice(i, i + 4).map(async (k) => {
       try {
         const value = (await s.column(k, ctx))[field] ?? "";
-        for (const row_id of wanted.get(k)!) values.push({ row_id, value });
+        for (const row_id of wanted.get(k)!) values.push({ row_id, key: k, value });
       } catch (err) {
         failed ||= `${k}: ${(err as Error).message}`;
-        keep.push(...wanted.get(k)!); // the last good value stays
+        keep.push(...wanted.get(k)!.map((row_id) => ({ row_id, key: k }))); // the last good value for this key stays
       }
     }));
   }
@@ -155,10 +155,11 @@ async function fillColumn(feed: Feed, ctx: Ctx): Promise<string | null> {
     await db.query("begin");
     // The feed may have been removed while it was fetching.
     if ((await db.query("select 1 from cb_feeds where id = $1 for share", [feed.id])).rowCount) {
-      await db.query("delete from cb_feed_values where column_id = $1 and not (row_id = any($2::uuid[]))", [feed.column_id, keep]);
-      await db.query(`insert into cb_feed_values (row_id, column_id, value) select x.row_id, $1, x.value
-        from jsonb_to_recordset($2::jsonb) x(row_id uuid, value text)
-        on conflict (row_id, column_id) do update set value = excluded.value`, [feed.column_id, JSON.stringify(values)]);
+      await db.query(`delete from cb_feed_values v where v.column_id = $1 and not exists
+        (select 1 from jsonb_to_recordset($2::jsonb) x(row_id uuid, key text) where x.row_id = v.row_id and x.key = v.key)`, [feed.column_id, JSON.stringify(keep)]);
+      await db.query(`insert into cb_feed_values (row_id, column_id, key, value) select x.row_id, $1, x.key, x.value
+        from jsonb_to_recordset($2::jsonb) x(row_id uuid, key text, value text)
+        on conflict (row_id, column_id) do update set key = excluded.key, value = excluded.value`, [feed.column_id, JSON.stringify(values)]);
     }
     await db.query("commit");
   } catch (err) { await db.query("rollback"); throw err; }
@@ -173,7 +174,7 @@ async function syncIssues(feed: Feed, ctx: Ctx): Promise<null> {
   const issues = await SOURCES.github.rows!(since, ctx);
   if (!issues.length) return null;
   const mapped = new Map((await pool().query<{ external_id: string; task_id: string }>(
-    "select external_id, task_id from cb_feed_rows where feed_id = $1", [feed.id])).rows.map((r) => [r.external_id, r.task_id]));
+    "select external_id, task_id from cb_feed_rows where account_id = $1 and repo = lower($2)", [account, repo])).rows.map((r) => [r.external_id, r.task_id]));
   const tracked = new Map<number, Task>();
   for (const t of await listTasks(account))
     if (t.github?.issue && t.github.repo.toLowerCase() === repo.toLowerCase()) tracked.set(t.github.issue, t);
@@ -186,7 +187,7 @@ async function syncIssues(feed: Feed, ctx: Ctx): Promise<null> {
       // src "github-feed" keeps these out of Google Tasks.
       task ??= (await createTask(account, { title, src: "github-feed", github: { repo, issue: it.n, url: it.url } })) ?? undefined;
       if (!task) continue;
-      await pool().query("insert into cb_feed_rows (feed_id, external_id, task_id) values ($1, $2, $3) on conflict do nothing", [feed.id, String(it.n), task.id]);
+      await pool().query("insert into cb_feed_rows (account_id, repo, external_id, task_id) values ($1, lower($2), $3, $4) on conflict do nothing", [account, repo, String(it.n), task.id]);
     }
     if (!task) continue;
     const patch = followGithub(task, it.closed);
