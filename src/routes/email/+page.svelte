@@ -89,8 +89,8 @@
 
 <svelte:head><title>Email</title></svelte:head>
 
-<Shell>
-  <header class="pagehead">
+<Shell focusMobile={!!(open && openAcct)}>
+  <header class="pagehead" class:threadOpen={!!(open && openAcct)}>
     <h1>Email{#if loading && rows.length}<span class="spin" title="Refreshing" aria-label="Refreshing"></span>{/if}</h1>
     {#if data.state === "ok"}
       <div class="seg">
@@ -166,12 +166,12 @@
         {/if}
       </div>
       <section class="pane">
-        <button class="back" onclick={() => { open = null; composing = false; }}>‹ Inbox</button>
+        {#if composing}<button class="back" onclick={() => { open = null; composing = false; }}>‹ Inbox</button>{/if}
         {#if composing}
           <Compose accounts={data.accounts} onClose={(sent) => { composing = false; if (sent) load(); }} />
         {:else if open && openAcct}
           {#key open.account + open.id}
-            <ThreadView acct={openAcct} id={open.id} {known} {boards}
+            <ThreadView onBack={() => (open = null)} acct={openAcct} id={open.id} {known} {boards}
               onRead={() => { const o = open; rows = rows.map((x) => (o && x.id === o.id && x.account === o.account ? { ...x, unread: false } : x)); }}
               onArchived={() => { const o = open; rows = rows.filter((x) => !(o && x.id === o.id && x.account === o.account)); open = null; }}
               onAdded={(email, name) => (added = [...added, [email, name]])} />
@@ -221,6 +221,7 @@
 
   /* Phones: the list and the open thread take turns. */
   @media (max-width: 720px) {
+    .pagehead.threadOpen { display: none; }
     .seg button { min-height: 36px; }
     .hdr-tools { flex: 1 1 100%; }
     .hdr-tools input { flex: 1; width: auto; min-width: 0; font-size: 16px; }
