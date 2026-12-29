@@ -75,17 +75,24 @@ export const unescapeHtml = (s: string) =>
   });
 
 type Header = { name: string; value: string };
-export type Part = { mimeType?: string; filename?: string; headers?: Header[]; body?: { data?: string; size?: number; attachmentId?: string }; parts?: Part[] };
+export type Part = { partId?: string; mimeType?: string; filename?: string; headers?: Header[]; body?: { data?: string; size?: number; attachmentId?: string }; parts?: Part[] };
 
-export type Attachment = { id: string; name: string; mime: string; size: number };
+export type Attachment = { id: string; name: string; mime: string; size: number; cid?: string; inlinePart?: true };
+
+const RASTER = /^image\/(jpeg|png|gif|webp|avif)$/i;
 
 /** File parts of a message. ponytail: only parts Gmail stored with an attachmentId (it does for every named file part in format=full). */
 export function attachmentsOf(payload: Part): Attachment[] {
   const out: Attachment[] = [];
   const walk = (p: Part) => {
     p.parts?.forEach(walk);
-    if (p.filename && p.body?.attachmentId)
-      out.push({ id: p.body.attachmentId, name: p.filename, mime: p.mimeType || "application/octet-stream", size: p.body.size ?? 0 });
+    const mime = p.mimeType || "application/octet-stream";
+    const cid = RASTER.test(mime) ? header(p.headers, "Content-ID").trim().replace(/^<|>$/g, "") : "";
+    const name = p.filename || "image";
+    const size = p.body?.size ?? 0;
+    if ((p.filename || cid) && p.body?.attachmentId) out.push({ id: p.body.attachmentId, name, mime, size, ...(cid && { cid }) });
+    else if ((p.filename || cid) && RASTER.test(mime) && p.body?.data && p.partId && /^[0-9.]{1,80}$/.test(p.partId))
+      out.push({ id: p.partId, name, mime, size, inlinePart: true, ...(cid && { cid }) });
   };
   walk(payload);
   return out;
@@ -312,6 +319,19 @@ export async function send(accountId: string, account: GoogleAccount, m: Omit<Ou
 export async function attachment(accountId: string, gid: string, messageId: string, attachmentId: string): Promise<Buffer> {
   const r = await gfetch<{ data: string }>(accountId, gid, `${API}/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
   return Buffer.from(r.data, "base64url");
+}
+
+/** A small image that Gmail includes in the message payload instead of an attachment resource. */
+export async function inlineImagePart(accountId: string, gid: string, messageId: string, partId: string): Promise<Buffer | null> {
+  const m = await gfetch<RawMsg>(accountId, gid, `${API}/messages/${encodeURIComponent(messageId)}?format=full`);
+  function find(p: Part | undefined): string | null {
+    if (!p) return null;
+    if (p.partId === partId && RASTER.test(p.mimeType ?? "")) return p.body?.data ?? null;
+    for (const child of p.parts ?? []) { const data = find(child); if (data) return data; }
+    return null;
+  }
+  const data = find(m.payload);
+  return data ? Buffer.from(data, "base64url") : null;
 }
 
 // ---- people activity ----------------------------------------------------
