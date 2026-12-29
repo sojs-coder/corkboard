@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import pg from 'pg';
+import { ensureSchema } from '../../src/lib/accounts/core.mjs';
 
 // Run only against a newly initialized disposable Postgres instance.
 if (process.env.CORK_TABLES_DISPOSABLE !== 'yes') throw Error('Disposable database required');
@@ -14,8 +15,7 @@ const connect = async (user) => {
 const admin = await connect('postgres');
 const clients = [admin];
 try {
-  await admin.query(`create table cb_boards(id text primary key,name text not null);
-    create table cb_board_members(board_id text references cb_boards,account_id text, primary key(board_id,account_id));`);
+  await ensureSchema(admin);
   for (const name of ['schema.sql', 'provision-example.sql']) await admin.query(fs.readFileSync(new URL(name, import.meta.url), 'utf8'));
   const a = await connect('cork_fixture_a'); clients.push(a);
   const b = await connect('cork_fixture_b'); clients.push(b);
@@ -27,10 +27,11 @@ try {
       ('a1000000-0000-0000-0000-000000000000','10000000-0000-0000-0000-000000000000','a','Private A'),
       ('a2000000-0000-0000-0000-000000000000','10000000-0000-0000-0000-000000000000','a','Shared A'),
       ('b1000000-0000-0000-0000-000000000000','20000000-0000-0000-0000-000000000000','b','Private B');
-    insert into cb_boards values ('example','Example');
-    insert into cb_board_members values ('example','a'),('example','b');
+    insert into cb_accounts(id,email,email_norm,password_hash) values ('a','a@example.test','a@example.test','fixture'),('b','b@example.test','b@example.test','fixture');
+    insert into cb_boards(id,name,created_by) values ('example','Example','a');
+    insert into cb_board_members(board_id,account_id,role) values ('example','a','owner'),('example','b','editor');
     insert into cork_tables.project_rows values ('example','a2000000-0000-0000-0000-000000000000');
-    insert into cork_tables.links values ('a1000000-0000-0000-0000-000000000000','a2000000-0000-0000-0000-000000000000','red');`);
+    insert into cork_tables.links(from_row,to_row,color) values ('a1000000-0000-0000-0000-000000000000','a2000000-0000-0000-0000-000000000000','red');`);
   const names = async (c) => (await c.query('select name from cork_read.rows order by name')).rows.map(r => r.name);
   assert.deepEqual(await names(a), ['Private A','Shared A']);
   assert.deepEqual(await names(b), ['Private B','Shared A']);
