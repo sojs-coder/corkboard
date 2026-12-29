@@ -6,7 +6,7 @@ export type Row = { id: string; account: string; from: Addr; subject: string; sn
 export type Message = {
   id: string; from: Addr; to: Addr[]; cc: Addr[]; subject: string; date: number;
   text: string; html: string; messageId: string; references: string; unread: boolean;
-  attachments: { id: string; name: string; mime: string; size: number }[];
+  attachments: { id: string; name: string; mime: string; size: number; cid?: string; inlinePart?: true }[];
   unsub: { post?: string; mailto?: string; link?: string } | null;
 };
 export type BoardRef = { id: string; name: string };
