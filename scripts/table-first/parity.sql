@@ -54,7 +54,9 @@ with source as (
   from source q join cb_columns d on (q.family='item' and d.scope='board:'||q.scope) or (q.family='task' and d.scope='tasks' and d.account_id=q.account_id)
   where coalesce(length(trim(d.name)),0)>0
 ), expected as (select * from candidates where value is not null), actual as (
-  select x.row_id,x.table_id,c.slug,x.value,c.owner_only from cork_tables.cells x join cork_tables.columns c on c.id=x.column_id
+  select x.row_id,x.table_id,c.slug,x.value,c.owner_only from cork_tables.all_cells x join cork_tables.all_columns c on c.id=x.column_id
+  where coalesce(current_setting('corkboard.parity_scope',true),'') <> 'live'
+    or (exists (select 1 from cork_tables.legacy_rows a where a.id=x.row_id) and (c.position<>0 or c.slug like 'legacy\_%'))
 ), missing as (select * from expected except all select * from actual), extra as (select * from actual except all select * from expected)
 insert into table_parity_results
 select 'grid_cells',(select count(*) from expected),(select count(*) from actual),(select count(*) from missing),(select count(*) from extra);
@@ -74,7 +76,7 @@ with expected as (
   from cb_tasks t join cb_items item on (item.board_id,item.id)=(t.board_id,t.item_id)
   left join cork_tables.legacy_rows f on (f.family,f.scope,f.source_id)=('task',t.account_id,t.id)
   left join cork_tables.legacy_rows d on (d.family,d.scope,d.source_id)=('item',item.board_id,item.id)
-), actual as (select source_scope,source_id,from_row,to_row from cork_tables.links where source_kind='task'),
+), actual as (select source_scope,source_id,from_row,to_row from cork_tables.all_links where source_kind='task'),
 missing as (select * from expected except all select * from actual), extra as (select * from actual except all select * from expected)
 insert into table_parity_results
 select 'task_item_links',(select count(*) from expected),(select count(*) from actual),(select count(*) from missing),(select count(*) from extra);
@@ -96,7 +98,9 @@ select 'original_access',(select count(*) from expected),(select count(*) from a
 with expected as (
   select a.id as row_id,i.board_id as project_id from cb_items i join cork_tables.legacy_rows a on (a.family,a.scope,a.source_id)=('item',i.board_id,i.id)
   union all select a.id,t.board_id from cb_tasks t join cork_tables.legacy_rows a on (a.family,a.scope,a.source_id)=('task',t.account_id,t.id) where t.board_id is not null
-), actual as (select row_id,project_id from cork_tables.project_rows),
+), actual as (select row_id,project_id from cork_tables.project_rows p
+  where coalesce(current_setting('corkboard.parity_scope',true),'') <> 'live'
+    or exists (select 1 from cork_tables.legacy_rows a where a.id=p.row_id)),
 missing as (select * from expected except all select * from actual), extra as (select * from actual except all select * from expected)
 insert into table_parity_results
 select 'project_links',(select count(*) from expected),(select count(*) from actual),(select count(*) from missing),(select count(*) from extra);
