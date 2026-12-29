@@ -1,11 +1,15 @@
 import { pool } from './db';
 import { z } from 'zod';
+import { isId } from '../validate';
 
 const label = z.string().trim().min(1).max(80);
 const id = z.uuid();
 export const filter = z.object({column: z.union([id, z.literal('name')]), op: z.enum(['contains','equals','blank']), value:z.string().max(400).default('')});
-export const queryGrid = z.object({table:id, filters:z.array(filter).max(8).default([]), sortBy:z.union([id,z.literal('name')]).default('name'), descending:z.boolean().default(false)});
-export const projectQuery = z.object({project:z.string().min(1).max(80)});
+const offset = z.number().int().min(0).max(100_000).default(0);
+export const queryGrid = z.object({table:id,offset, filters:z.array(filter).max(8).default([]), sortBy:z.union([id,z.literal('name')]).default('name'), descending:z.boolean().default(false)});
+export const projectQuery = z.object({project:z.string().min(1).max(80),offset});
+export const originalQuery = z.object({row:id});
+export const originalsQuery = z.object({kind:z.enum(['column','person_fields']),offset});
 export const linkSearch = z.object({row:id, term:z.string().trim().min(2).max(120)});
 export const mutateGrid = z.discriminatedUnion('op', [
   z.object({op:z.literal('table'),label}),
@@ -20,9 +24,14 @@ export const mutateGrid = z.discriminatedUnion('op', [
 ]);
 /** Never set this outside disposable review environments before cutover approval. */
 export function tableDraftEnabled() { return process.env.CORKBOARD_TABLES_DRAFT === 'on'; }
+export function tableDraftWritable() { return tableDraftEnabled() && process.env.CORKBOARD_TABLES_WRITE === 'on'; }
+
+// r is a row alias; account is a bound parameter, never input text.
+const rowVisible = (r: string, account: string) => `(not exists (select 1 from cork_tables.legacy_rows a where a.id=${r}.id)
+  or exists (select 1 from cork_tables.legacy_access g where g.row_id=${r}.id and g.account_id=${account}))`;
 export async function draftTablesReady() {
   if (!tableDraftEnabled()) return false;
-  return Boolean((await pool().query("select to_regclass('cork_tables.tables') as found")).rows[0]?.found);
+  return Boolean((await pool().query("select to_regclass('cork_tables.legacy_access') as found")).rows[0]?.found);
 }
 const slug = (s: string) => (s.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').replace(/^[^a-z]+/,'') || 'custom').slice(0,48);
 export async function tableCatalog(account: string) {
@@ -32,26 +41,35 @@ export async function gridProjects(account: string) {
   return (await pool().query<{id:string,name:string}>(`select b.id,b.name from cork_tables.projects b join cork_tables.project_members p on p.project_id=b.id where p.account_id=$1 order by b.name,b.id limit 200`,[account])).rows;
 }
 /** Membership is checked in the same statement that reads shared rows. */
-export async function readProjectGrid(account: string, project: string) {
-  const {rows} = await pool().query<{id:string;name:string;rows:{id:string;name:string;fields:{label:string;value:string}[]}[]}>(`
+export async function readProjectGrid(account: string, project: string, offset = 0) {
+  const {rows} = await pool().query<{id:string;name:string;rows:{id:string;name:string;fields:{label:string;value:string}[]; imported:boolean; links:TableLink[]}[]}>(`
     select p.id,p.name,coalesce((select jsonb_agg(to_jsonb(item)) from (
-      select r.id,r.name,coalesce((select jsonb_agg(
+      select r.id,r.name, (a.id is not null) as imported, coalesce((select jsonb_agg(
         jsonb_build_object('label',c.label,'value',v.value) order by c.position,c.id)
-        from cork_tables.cells v join cork_tables.columns c on c.id=v.column_id where v.row_id=r.id
-      ),'[]'::jsonb) as fields
+        from cork_tables.cells v join cork_tables.columns c on c.id=v.column_id where v.row_id=r.id and (not c.owner_only or r.account_id=$1)
+      ),'[]'::jsonb) as fields,
+      coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id)
+        from cork_tables.links l join cork_tables.rows t on t.id=l.to_row
+        join cork_tables.project_rows tr on tr.row_id=t.id and tr.project_id=p.id
+        where l.from_row=r.id and l.source_kind in ('board','task')
+          and (l.source_scope=p.id or (l.source_kind='task' and a.family='task'))
+          and ${rowVisible('t','$1')}),'[]'::jsonb) as links
       from cork_tables.project_rows pr join cork_tables.rows r on r.id=pr.row_id
-      where pr.project_id=p.id order by r.name,r.id limit 101
+      left join cork_tables.legacy_rows a on a.id=r.id
+      where pr.project_id=p.id and (a.id is null or exists (select 1 from cork_tables.legacy_access g
+        where g.row_id=r.id and g.account_id=$1 and g.project_id=p.id))
+      order by r.name,r.id limit 101 offset $3
     ) item),'[]'::jsonb) as rows
     from cork_tables.projects p join cork_tables.project_members m on m.project_id=p.id
-    where p.id=$1 and m.account_id=$2`,[project,account]);
+    where p.id=$2 and m.account_id=$1`,[account,project,offset]);
   const result = rows[0];
   return result ? {...result, truncated:result.rows.length>100, rows:result.rows.slice(0,100)} : null;
 }
 export async function findLinkTargets(account: string, row: string, term: string) {
   const {rows} = await pool().query<{id:string;name:string;table:string}>(`
     select r.id,r.name,t.label as "table" from cork_tables.rows r join cork_tables.tables t on t.id=r.table_id
-    where r.account_id=$1 and r.id<>$2 and strpos(lower(r.name),lower($3))>0
-      and exists(select 1 from cork_tables.rows origin where origin.id=$2 and origin.account_id=$1)
+    where r.account_id=$1 and ${rowVisible('r','$1')} and r.id<>$2 and strpos(lower(r.name),lower($3))>0
+      and exists(select 1 from cork_tables.rows origin where origin.id=$2 and origin.account_id=$1 and ${rowVisible('origin','$1')})
       and not exists(select 1 from cork_tables.links l where l.from_row=$2 and l.to_row=r.id)
     order by r.name,t.label,r.id limit 20`,[account,row,term]);
   return rows;
@@ -83,23 +101,31 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
     params.push(input.sortBy);
     sortExpr = `(select value from cork_tables.cells where row_id=r.id and column_id=$${params.length})`;
   }
+  params.push(String(input.offset));
+  const offsetParam = `$${params.length}::integer`;
   const client = await db.connect();
   try {
     await client.query('begin read only');
     await client.query("set local statement_timeout = '2s'");
-    const {rows} = await client.query<{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:{id:string,name:string}[]}>(`select r.id,r.name,
+    const {rows} = await client.query<{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:TableLink[],imported:boolean}>(`select r.id,r.name,(a.id is not null) as imported,
       coalesce((select jsonb_object_agg(c.column_id,c.value) from cork_tables.cells c where c.row_id=r.id),'{}'::jsonb) as cells,
       coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name)) from cork_tables.project_rows pr join cork_tables.projects p on p.id=pr.project_id join cork_tables.project_members pm on pm.project_id=p.id and pm.account_id=$2 where pr.row_id=r.id),'[]'::jsonb) as projects,
-      coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name)) from cork_tables.links l join cork_tables.rows t on t.id=l.to_row and t.account_id=$2 where l.from_row=r.id),'[]'::jsonb) as links
-      from cork_tables.rows r where r.table_id=$1 and r.account_id=$2 ${sql.length ? `and ${sql.join(' and ')}` : ''}
-      order by ${sortExpr} ${input.descending ? 'desc' : 'asc'} nulls last, r.id limit 201`,params);
+      coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id) from cork_tables.links l join cork_tables.rows t on t.id=l.to_row where l.from_row=r.id and (t.account_id=$2 or l.source_kind='task') and ${rowVisible('t','$2')}),'[]'::jsonb) as links
+      from cork_tables.rows r left join cork_tables.legacy_rows a on a.id=r.id
+      where r.table_id=$1 and r.account_id=$2 and ${rowVisible('r','$2')} ${sql.length ? `and ${sql.join(' and ')}` : ''}
+      order by ${sortExpr} ${input.descending ? 'desc' : 'asc'} nulls last, r.id limit 201 offset ${offsetParam}`,params);
     return {columns, rows:rows.slice(0,200), truncated:rows.length>200};
   } finally {
     try { await client.query('rollback'); client.release(); } catch { client.release(true); }
   }
 }
 export async function writeGrid(account: string, m: z.infer<typeof mutateGrid>) {
+  if (!tableDraftWritable()) return;
   const db = pool();
+  // The migration pilot keeps one writer for imported rows: the current app.
+  // Don't create a second editable snapshot or widen an imported row's audience.
+  if ('row' in m && (await db.query('select 1 from cork_tables.legacy_rows where id=$1',[m.row])).rowCount) return;
+  if (m.op==='link' && (await db.query('select 1 from cork_tables.legacy_rows where id in ($1,$2)',[m.from,m.to])).rowCount) return;
   switch (m.op) {
     case 'table': return (await db.query(`insert into cork_tables.tables(account_id,label,slug) select $1::text,$2,$3 where (select count(*) from cork_tables.tables where account_id=$1)<100 on conflict do nothing returning id`,[account,m.label,slug(m.label)])).rows[0];
     case 'column': return (await db.query(`insert into cork_tables.columns(table_id,label,slug) select id,$3,$4 from cork_tables.tables where id=$1 and account_id=$2 and (select count(*) from cork_tables.columns where table_id=$1)<80 on conflict do nothing returning id`,[m.table,account,m.label,slug(m.label)])).rows[0];
@@ -133,4 +159,50 @@ export async function writeGrid(account: string, m: z.infer<typeof mutateGrid>) 
     case 'link': return (await db.query(`insert into cork_tables.links(from_row,to_row) select a.id,b.id from cork_tables.rows a join cork_tables.rows b on a.account_id=b.account_id
       where a.id=$1 and b.id=$2 and a.account_id=$3 and a.id<>b.id on conflict do nothing returning from_row as id`,[m.from,m.to,account])).rows[0];
   }
+}
+
+export type TableLink = {id:string;row:string;name:string;color:string|null};
+export type ImportedFile = {label:string;href:string};
+type OriginalEntry = {scope:string;key:string;payload:unknown;files:ImportedFile[]};
+const fileHref = (board:string, file:string) => `/api/v2/boards/${encodeURIComponent(board)}/files/${encodeURIComponent(file)}?download`;
+export async function readOriginal(account:string,row:string) {
+  const db=pool();
+  const result=(await db.query<{family:'item'|'task';payload:unknown}>(`
+    select a.family,a.payload from cork_tables.legacy_rows a
+    where a.id=$1 and exists (select 1 from cork_tables.legacy_access g where g.row_id=a.id and g.account_id=$2)`,[row,account])).rows[0];
+  if (!result) return null;
+  const entries=(await db.query<{board_id:string;file_id:string;label:string}>(`
+    select f.board_id,f.file_id,coalesce(nullif(f.label,''),stored.name) as label
+    from cork_tables.legacy_file_refs f join public.cb_files stored on (stored.board_id,stored.id)=(f.board_id,f.file_id)
+    join public.cb_board_members m on m.board_id=f.board_id and m.account_id=$2
+    where f.row_id=$1 and exists (select 1 from cork_tables.legacy_access g where g.row_id=f.row_id and g.account_id=$2)
+    order by f.field_path`,[row,account])).rows;
+  const files=entries.flatMap(f=>isId(f.board_id) && isId(f.file_id) ? [{label:f.label,href:fileHref(f.board_id,f.file_id)}] : []);
+  return {...result,files};
+}
+export async function listOriginals(account:string,input:z.infer<typeof originalsQuery>) {
+  const db=pool();
+  const entries=(await db.query<{scope:string;key:string;payload:unknown}>(`
+    select a.scope,a.source_id as key,a.payload from cork_tables.legacy_fields a
+    where a.family=$2 and (
+      (a.family='person_fields' and a.scope=$1) or
+      (a.family='column' and ((a.scope=$1 and a.payload->>'scope' in ('tasks','people')) or exists (
+        select 1 from public.cb_board_members b where b.account_id=$1 and 'board:'||b.board_id=a.payload->>'scope'))))
+    order by a.scope,a.source_id limit 51 offset $3`,[account,input.kind,input.offset])).rows;
+  const visible=entries.slice(0,50);
+  const refs=visible.flatMap((entry,i)=>{
+    if (input.kind!=='person_fields' || !entry.payload || typeof entry.payload!=='object') return [];
+    return Object.values(entry.payload).flatMap(ref=>ref && typeof ref==='object' && isId(ref.boardId) && isId(ref.fileId)
+      ? [{i,board:ref.boardId,file:ref.fileId,label:typeof ref.name==='string' ? ref.name : ''}] : []);
+  });
+  const result:OriginalEntry[]=visible.map(entry=>({...entry,files:[]}));
+  if (refs.length) {
+    const matches=(await db.query<{i:number;board:string;file:string;label:string}>(`
+      select x.i,x.board,x.file,coalesce(nullif(x.label,''),f.name) as label
+      from jsonb_to_recordset($2::jsonb) x(i integer,board text,file text,label text)
+      join public.cb_files f on (f.board_id,f.id)=(x.board,x.file)
+      join public.cb_board_members m on m.board_id=f.board_id and m.account_id=$1`,[account,JSON.stringify(refs)])).rows;
+    for (const m of matches) result[m.i]?.files.push({label:m.label,href:fileHref(m.board,m.file)});
+  }
+  return {entries:result,truncated:entries.length>50};
 }
