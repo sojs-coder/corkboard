@@ -155,7 +155,8 @@ export async function deleteGoogleCopy(task: Pick<Task, "google">): Promise<void
 
 // Corkboard → Google, after every create or edit from a person or the MCP.
 listeners.push(async (accountId, task) => {
-  if (!googleConfigured()) return;
+  // Feed-synced issues stay out of Google Tasks: a repo can hold hundreds.
+  if (!googleConfigured() || task.src === "github-feed") return;
   const link = await push(accountId, task);
   // Setting `google` here doesn't re-run hooks: they only run from routes.
   if (link) await updateTask(accountId, task.id, { google: link });
@@ -247,7 +248,7 @@ async function runSync(accountId: string): Promise<SyncResult> {
       // Open tasks that never reached Google (made before it was connected, or a push failed): send them now.
       if (ga.id === accounts[0].id)
         for (const t of await listTasks(accountId))
-          if (!t.google && t.status !== "done") {
+          if (!t.google && t.status !== "done" && t.src !== "github-feed") {
             const link = await push(accountId, t);
             if (link) { await updateTask(accountId, t.id, { google: link }); res.pushed++; }
           }
