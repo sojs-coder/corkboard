@@ -29,9 +29,9 @@ const servers = [];
 writeFileSync(join(dir, "mail.mjs"), `
 import { appendFileSync } from "node:fs";
 const real = globalThis.fetch;
-const mail = (id, subject, text) => ({
+const mail = (id, subject, text, from = "ada@example.test") => ({
   id, threadId: id, snippet: text, internalDate: "1",
-  payload: { mimeType: "text/plain", headers: [{ name: "Subject", value: subject }, { name: "From", value: "ada@example.test" }], body: { data: Buffer.from(text).toString("base64url") } },
+  payload: { mimeType: "text/plain", headers: [{ name: "Subject", value: subject }, { name: "From", value: from }], body: { data: Buffer.from(text).toString("base64url") } },
 });
 const inbox = {
   code: [mail("code", "Your Corkboard sign-in code", "code is 11112222"), mail("re", "Re: Your Corkboard sign-in code", "quoted 11112222")],
@@ -39,6 +39,7 @@ const inbox = {
   // A code as the latest message, and as an earlier one, under another first subject.
   mixed: [mail("m1", "Plans", "hello"), mail("m2", "Your Corkboard sign-in code", "code is 33334444")],
   early: [mail("e1", "Plans", "hello"), mail("e2", "Fwd: YOUR CORKBOARD SIGN-IN CODE", "code is 55556666"), mail("e3", "Plans", "see 55556666")],
+  resend: [mail("r1", "Your Corkboard sign-in code", "code is 99990000", "Corkboard <login@example.test>")],
   blind: [{ id: "b1", threadId: "blind", snippet: "code is 77778888", internalDate: "1" }],
 };
 globalThis.fetch = async (input, init) => {
@@ -122,7 +123,7 @@ before(async () => {
   await c.connect();
   await c.query(`create database ${DB}`);
   await c.end();
-  base = await start();
+  base = await start({ LOGIN_EMAIL_FROM: "Corkboard <login@example.test>" });
   for (const email of [EMAIL, OTHER]) assert.equal((await post(base, "/api/signup", { email, password: PASSWORD })).status, 201);
 });
 
@@ -209,11 +210,12 @@ test("an MCP key can't read sign-in codes from mail", async () => {
   await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/api/mcp`), { requestInit: { headers: { Authorization: `Bearer ${made.token}` } } }));
   const list = await client.callTool({ name: "list_email_threads", arguments: {} });
   const reads = [];
-  for (const id of ["code", "mixed"]) reads.push(await client.callTool({ name: "read_email_thread", arguments: { account: "g1", id } }));
-  assert.ok([list, ...reads].every((r) => !r.isError));
+  for (const id of ["lunch", "code", "mixed", "early", "resend", "blind"]) reads.push(await client.callTool({ name: "read_email_thread", arguments: { account: "g1", id } }));
+  assert.ok(!list.isError && !reads[0].isError);
   assert.match(JSON.stringify(list), /Lunch/);
-  assert.match(JSON.stringify(reads[1]), /hello/);
-  for (const out of [list, ...reads]) assert.doesNotMatch(JSON.stringify(out), /11112222|33334444|55556666|77778888|sign-in code/i);
+  assert.match(JSON.stringify(reads[0]), /noon/);
+  assert.ok(reads.slice(1).every((r) => r.isError), "the whole thread is withheld");
+  for (const out of [list, ...reads]) assert.doesNotMatch(JSON.stringify(out), /11112222|33334444|55556666|77778888|99990000|hello|Plans/);
   await client.close();
 });
 
