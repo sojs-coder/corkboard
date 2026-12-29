@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import pg from "pg";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 const ADMIN = process.env.TEST_PG_ADMIN_URL;
 const dir = mkdtempSync(join(tmpdir(), "corkboard-code-test-"));
@@ -28,9 +29,19 @@ const servers = [];
 writeFileSync(join(dir, "mail.mjs"), `
 import { appendFileSync } from "node:fs";
 const real = globalThis.fetch;
+const mail = (id, subject, text) => ({
+  id, threadId: id, snippet: text, internalDate: "1",
+  payload: { mimeType: "text/plain", headers: [{ name: "Subject", value: subject }, { name: "From", value: "ada@example.test" }], body: { data: Buffer.from(text).toString("base64url") } },
+});
+const inbox = {
+  code: [mail("code", "Your Corkboard sign-in code", "code is 11112222"), mail("re", "Re: Your Corkboard sign-in code", "quoted 11112222")],
+  lunch: [mail("lunch", "Lunch", "noon?")],
+};
 globalThis.fetch = async (input, init) => {
   const u = String(input);
   if (u.startsWith("https://oauth2.googleapis.com/token")) return Response.json({ access_token: "t", expires_in: 3600 });
+  const read = u.match(/\\/users\\/me\\/threads(?:\\/(\\w+))?\\?/);
+  if (read) return Response.json(read[1] ? { id: read[1], messages: inbox[read[1]] } : { threads: [{ id: "code" }, { id: "lunch" }] });
   if (u.startsWith("https://gmail.googleapis.com/") || u.startsWith("https://api.resend.com/")) {
     appendFileSync(${JSON.stringify(OUTBOX)}, JSON.stringify({ url: u, body: Buffer.from(init.body).toString() }) + "\\n");
     return Response.json({ id: "m", threadId: "t" });
@@ -184,6 +195,39 @@ test("send limits: one a minute, five an hour", async () => {
   await q("update cb_login_codes set window_start = now() - interval '2 hours', sent_at = now() - interval '2 minutes'");
   await ask(base);
   assert.equal(outbox().length, n + 6);
+});
+
+test("an MCP key can't read sign-in codes from mail", async () => {
+  const signIn = await post(base, "/api/login", { email: EMAIL, password: PASSWORD });
+  const Cookie = signIn.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  const made = await (await post(base, "/api/account/tokens", { name: "agent" }, { Cookie })).json();
+  const client = new Client({ name: "t", version: "1" });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/api/mcp`), { requestInit: { headers: { Authorization: `Bearer ${made.token}` } } }));
+  const list = await client.callTool({ name: "list_email_threads", arguments: {} });
+  const read = await client.callTool({ name: "read_email_thread", arguments: { account: "g1", id: "code" } });
+  assert.ok(!list.isError && !read.isError);
+  assert.match(JSON.stringify(list), /Lunch/);
+  for (const out of [list, read]) assert.doesNotMatch(JSON.stringify(out), /11112222|sign-in code/);
+  await client.close();
+});
+
+test("sign out everywhere cancels a pending code", async () => {
+  await q("delete from cb_login_codes");
+  await ask(base);
+  const code = lastCode();
+  const signIn = await post(base, "/api/login", { email: EMAIL, password: PASSWORD });
+  const Cookie = signIn.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+  assert.equal((await post(base, "/api/logout", { everywhere: true }, { Cookie })).status, 200);
+  assert.equal((await redeem(base, code)).status, 401);
+});
+
+test("a Google account with another address never sends the code", async () => {
+  await q("update cb_google_accounts set email = 'shared@example.test'");
+  await q("delete from cb_login_codes");
+  const n = outbox().length;
+  await ask(base);
+  assert.equal(outbox().length, n);
+  await q("update cb_google_accounts set email = $1", [EMAIL]);
 });
 
 test("cross-site and bearer requests are refused; per-address limit", async () => {
