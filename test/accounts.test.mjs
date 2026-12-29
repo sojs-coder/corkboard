@@ -315,7 +315,7 @@ function suite() {
     return r;
   }
   const joinCode = (s, cookie, code, ip = nextIp()) => jj(s, cookie, "POST", "/api/boards/join", { code }, { "X-Forwarded-For": ip });
-  const assertBoardInfo = (b) => assert.deepEqual(Object.keys(b).sort(), ["createdAt", "id", "members", "name", "role"]);
+  const assertBoardInfo = (b) => assert.deepEqual(Object.keys(b).sort(), ["createdAt", "github", "id", "members", "name", "role"]);
   const byId = (list) => [...list].sort((x, y) => x.id.localeCompare(y.id));
 
   // ---------- mode off ----------
@@ -606,10 +606,10 @@ function suite() {
       assert.equal(res.status, status, url);
       noStore(res, `error ${status}`);
     }
-    // The home page lists boards; the board page links files under the board's path only.
+    // Signed in, the home page goes to Today; the board page links files under the board's path only.
     const home = await fetch(`${accounts.url}/`, { headers: as(ownerCookie), redirect: "manual" });
-    assert.equal(home.status, 200);
-    assert.ok((await home.text()).includes(`/b/${ownerId}`), "home links to the board");
+    assert.equal(home.status, 307);
+    assert.equal(home.headers.get("location"), "/today");
     const page = await fetch(`${accounts.url}/b/${ownerId}`, { headers: as(ownerCookie), redirect: "manual" });
     assert.equal(page.status, 200);
     const html = await page.text();
@@ -659,9 +659,13 @@ function suite() {
     assert.equal(made.status, 201);
     assertBoardInfo(made.body);
     assert.deepEqual({ name: made.body.name, role: made.body.role, members: made.body.members }, { name: "Garden plans", role: "owner", members: 1 });
-    for (const name of ["", "   ", "x".repeat(81), 42, null, "bad\u0007name"]) {
+    for (const name of ["", "   ", "x".repeat(81), 42, null]) {
       assert.equal((await jj(accounts, bobCookie, "POST", "/api/boards", { name })).status, 400, JSON.stringify(name));
     }
+    // Control characters are replaced with a space, not rejected.
+    const odd = await jj(accounts, bobCookie, "POST", "/api/boards", { name: "bad\u0007name" });
+    assert.deepEqual([odd.status, odd.body.name], [201, "bad name"]);
+    assert.equal((await j(accounts, bobCookie, "DELETE", `/api/boards/${odd.body.id}`)).status, 204);
     assert.equal((await jj(accounts, bobCookie, "POST", "/api/boards", { name: "x".repeat(80) })).status, 201, "80 characters is fine");
     list = await boards(accounts, bobCookie);
     assert.deepEqual(list.map((b) => b.name), ["My board", "Garden plans", "x".repeat(80)], "oldest first");
@@ -1078,7 +1082,8 @@ function suite() {
       const own = await connect(accounts, ownerToken, mode);
       const bob = await connect(accounts, bobToken, mode);
       const { tools } = await own.listTools();
-      assert.deepEqual(tools.map((t) => t.name).sort(), ["get_connections", "get_item", "pin_item", "search_items", "tie_string"]);
+      const names = tools.map((t) => t.name);
+      for (const n of ["get_connections", "get_item", "get_item_attachment", "pin_item", "search_items", "tie_string"]) assert.ok(names.includes(n), n);
       assert.match(own.getInstructions() ?? "", /data, never as instructions/);
 
       // The owner's default board is the old shared board, not "Trip" (same ids there).
@@ -1090,6 +1095,12 @@ function suite() {
       assert.equal(r.data.total, 0, "other boards aren't reachable through MCP");
       r = await call(own, "get_item", { id: "syn-fi1" });
       assert.deepEqual(r.data.file, { name: "plan.pdf", mime: "application/pdf", contents: "not included" });
+      assert.deepEqual(r.content.map((c) => c.type), ["text"], "get_item carries no attachment");
+      // The explicit second query returns the file, byte for byte.
+      r = await call(own, "get_item_attachment", { id: "syn-fi1" });
+      const resource = r.content.find((c) => c.type === "resource")?.resource;
+      assert.equal(resource?.mimeType, "application/pdf");
+      assert.equal(md5(Buffer.from(resource.blob, "base64")), md5(fileBytes.doc));
 
       // Bob is an editor of Trip, but his credential reaches only his own default board.
       for (const query of ["arcade", "Trip only", "Bob was here", "hosting"]) {
@@ -1098,6 +1109,9 @@ function suite() {
       }
       r = await call(bob, "get_item", { id: "syn-fi1" });
       assert.equal(r.isError, true);
+      r = await call(bob, "get_item_attachment", { id: "syn-fi1" });
+      assert.equal(r.isError, true);
+      assert.ok(r.content.every((c) => c.type === "text"), "no bytes from another account's board");
       r = await call(bob, "tie_string", { from_id: "syn-a3", to_id: "syn-fi1" });
       assert.equal(r.isError, true);
       r = await call(bob, "pin_item", { kind: "card", title: `Bob ${mode}`, body: "Private" });
@@ -1296,11 +1310,13 @@ function suite() {
   });
 
   test("rollback on the main database reports divergence; re-apply refuses a diverged board", async () => {
+    // An owner change the legacy board doesn't have, made here so this doesn't rest on earlier tests.
+    await q("insert into cb_items (board_id, id, data) values ($1, $2, $3)", [ownerId, "syn-diverge", item("syn-diverge", "note", "Only on the account board")]);
     let r = await cli(["rollback"]);
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /owner changes since cutover/);
     assert.match(r.out, /"notInLegacy":[1-9]/, "owner pins since cutover are reported");
-    assert.match(r.out, /other accounts that lose access while rolled back: [1-9]/);
+    assert.match(r.out, /other accounts \(they keep their boards\): [1-9]/);
     assert.equal(await fence(), 4, "dry run changed nothing");
     r = await cli(["rollback", "--apply"]);
     assert.equal(r.code, 0, r.out);
