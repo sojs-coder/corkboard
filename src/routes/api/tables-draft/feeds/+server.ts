@@ -1,0 +1,24 @@
+import type { RequestHandler } from './$types';
+import { z } from 'zod';
+import { accountAccess } from '#lib/access';
+import { draftTablesReady, tableDraftWritable } from '#lib/accounts/tables';
+import { addFeed, createFeed, feedCatalog, listFeeds, refreshFeed, removeFeed } from '#lib/accounts/feeds';
+const reply = (data: unknown, status = 200) => Response.json(data, {status, headers:{'Cache-Control':'no-store'}});
+export const POST: RequestHandler = async ({request}) => {
+  const allowed = await accountAccess(request,'write');
+  if ('denied' in allowed) return allowed.denied;
+  if (!(await draftTablesReady())) return reply({error:'The table draft is not installed.'},404);
+  const account = allowed.account.id;
+  const body = await request.json().catch(()=>null);
+  const list = z.uuid().safeParse(body?.list);
+  if (list.success) return reply({feeds:await listFeeds(account,list.data), sources:feedCatalog()});
+  if (!tableDraftWritable()) return reply({error:'This table preview is read-only.'},403);
+  const remove = z.uuid().safeParse(body?.remove);
+  if (remove.success) return (await removeFeed(account,remove.data)) ? reply({ok:true}) : reply({error:'That feed is not available.'},404);
+  const refresh = z.uuid().safeParse(body?.refresh);
+  if (refresh.success) return (await refreshFeed(account,refresh.data)) ? reply({ok:true}) : reply({error:'That feed is not available.'},404);
+  const add = addFeed.safeParse(body?.add);
+  if (!add.success) return reply({error:'Fill in every field.'},400);
+  const problem = await createFeed(account,add.data);
+  return problem ? reply({error:problem},409) : reply({ok:true});
+};
