@@ -36,12 +36,16 @@ const mail = (id, subject, text) => ({
 const inbox = {
   code: [mail("code", "Your Corkboard sign-in code", "code is 11112222"), mail("re", "Re: Your Corkboard sign-in code", "quoted 11112222")],
   lunch: [mail("lunch", "Lunch", "noon?")],
+  // A code as the latest message, and as an earlier one, under another first subject.
+  mixed: [mail("m1", "Plans", "hello"), mail("m2", "Your Corkboard sign-in code", "code is 33334444")],
+  early: [mail("e1", "Plans", "hello"), mail("e2", "Fwd: YOUR CORKBOARD SIGN-IN CODE", "code is 55556666"), mail("e3", "Plans", "see 55556666")],
+  blind: [{ id: "b1", threadId: "blind", snippet: "code is 77778888", internalDate: "1" }],
 };
 globalThis.fetch = async (input, init) => {
   const u = String(input);
   if (u.startsWith("https://oauth2.googleapis.com/token")) return Response.json({ access_token: "t", expires_in: 3600 });
   const read = u.match(/\\/users\\/me\\/threads(?:\\/(\\w+))?\\?/);
-  if (read) return Response.json(read[1] ? { id: read[1], messages: inbox[read[1]] } : { threads: [{ id: "code" }, { id: "lunch" }] });
+  if (read) return Response.json(read[1] ? { id: read[1], messages: inbox[read[1]] } : { threads: Object.keys(inbox).map((id) => ({ id })) });
   if (u.startsWith("https://gmail.googleapis.com/") || u.startsWith("https://api.resend.com/")) {
     appendFileSync(${JSON.stringify(OUTBOX)}, JSON.stringify({ url: u, body: Buffer.from(init.body).toString() }) + "\\n");
     return Response.json({ id: "m", threadId: "t" });
@@ -204,10 +208,12 @@ test("an MCP key can't read sign-in codes from mail", async () => {
   const client = new Client({ name: "t", version: "1" });
   await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/api/mcp`), { requestInit: { headers: { Authorization: `Bearer ${made.token}` } } }));
   const list = await client.callTool({ name: "list_email_threads", arguments: {} });
-  const read = await client.callTool({ name: "read_email_thread", arguments: { account: "g1", id: "code" } });
-  assert.ok(!list.isError && !read.isError);
+  const reads = [];
+  for (const id of ["code", "mixed"]) reads.push(await client.callTool({ name: "read_email_thread", arguments: { account: "g1", id } }));
+  assert.ok([list, ...reads].every((r) => !r.isError));
   assert.match(JSON.stringify(list), /Lunch/);
-  for (const out of [list, read]) assert.doesNotMatch(JSON.stringify(out), /11112222|sign-in code/);
+  assert.match(JSON.stringify(reads[1]), /hello/);
+  for (const out of [list, ...reads]) assert.doesNotMatch(JSON.stringify(out), /11112222|33334444|55556666|77778888|sign-in code/i);
   await client.close();
 });
 
