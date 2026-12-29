@@ -1,3 +1,4 @@
+import { isNativeDataConflict, nativeDataConflictResponse } from "#lib/accounts/table-conflict";
 import type { RequestHandler } from "./$types";
 import { accountAccess } from "#lib/access";
 import { cleanTaskInput, deleteTask, getTask, updateTask } from "#lib/accounts/sheets";
@@ -23,7 +24,8 @@ export const DELETE: RequestHandler = async ({ request: req, params }) => {
   const access = await accountAccess(req, "write");
   if ("denied" in access) return access.denied;
   const task = await getTask(access.account.id, params.id);
-  if (!task || !(await deleteTask(access.account.id, params.id))) return notFound();
+  try { if (!task || !(await deleteTask(access.account.id, params.id))) return notFound(); }
+  catch (e) { if (isNativeDataConflict(e)) return nativeDataConflictResponse(); throw e; }
   await deleteGoogleCopy(task);
   return new Response(null, { status: 204 });
 };

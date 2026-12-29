@@ -1,3 +1,4 @@
+import { isNativeDataConflict, NATIVE_DATA_CONFLICT } from "../accounts/table-conflict";
 import { randomUUID } from "crypto";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -75,7 +76,8 @@ export function fail(message: string): CallToolResult {
 export async function guarded(fn: () => Promise<CallToolResult>): Promise<CallToolResult> {
   try {
     return await fn();
-  } catch {
+  } catch (e) {
+    if (isNativeDataConflict(e)) return fail(NATIVE_DATA_CONFLICT);
     console.error("MCP tool failed: storage error");
     return fail("The board could not be read or saved just now. Try again later.");
   }

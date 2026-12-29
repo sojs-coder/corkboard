@@ -1,3 +1,4 @@
+import { isNativeDataConflict, nativeDataConflictResponse } from "#lib/accounts/table-conflict";
 import type { RequestHandler } from "./$types";
 import { accountAccess } from "#lib/access";
 import { boardRole, cleanBoardName, deleteBoard, leaveBoard, listBoards, renameBoard } from "#lib/accounts/boards";
@@ -50,6 +51,8 @@ export const DELETE: RequestHandler = async ({ request: req, params }) => {
   if (!isId(id)) return notFound();
   const role = await boardRole(me, id);
   if (!role) return notFound();
-  const done = role === "owner" ? await deleteBoard(me, id) : await leaveBoard(me, id);
-  return done ? new Response(null, { status: 204 }) : notFound();
+  try {
+    const done = role === "owner" ? await deleteBoard(me, id) : await leaveBoard(me, id);
+    return done ? new Response(null, { status: 204 }) : notFound();
+  } catch (e) { if (isNativeDataConflict(e)) return nativeDataConflictResponse(); throw e; }
 };
