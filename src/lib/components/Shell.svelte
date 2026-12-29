@@ -7,7 +7,7 @@
   import { send } from "./api";
 
   // The app frame: sidebar of sheets and boards, page on the right.
-  let { children }: { children: Snippet } = $props();
+  let { children, focusMobile = false }: { children: Snippet; focusMobile?: boolean } = $props();
   const nav = $derived(page.data.nav as Nav | null);
   const path = $derived(page.url.pathname);
   const card = $derived(page.url.searchParams.get("card"));
@@ -50,7 +50,7 @@
 
 <svelte:window onkeydown={(e) => { if (e.key === "Escape" && drawer) drawer = false; }} />
 
-<div class="shell">
+<div class="shell" class:focusMobile>
   <header class="mbar">
     <button class="burger" aria-label="Menu" aria-controls="side" aria-expanded={drawer} onclick={() => (drawer = !drawer)}><i></i><i></i><i></i></button>
     <a class="brand" href="/tasks"><i></i>corkboard</a>
@@ -111,6 +111,8 @@
   @media (max-width: 720px) {
     .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
     .mbar { display: flex; align-items: center; gap: 4px; padding: 0 8px; padding-top: env(safe-area-inset-top); border-bottom: 1px solid var(--rule); }
+    .shell.focusMobile { grid-template-rows: minmax(0, 1fr); }
+    .focusMobile .mbar { display: none; }
     .mbar .brand { margin: 0; }
     .burger { width: 44px; height: 44px; display: grid; place-content: center; gap: 4px; background: none; border: 0; padding: 0; cursor: pointer; }
     .burger i { display: block; width: 18px; height: 2px; background: var(--ink); }
