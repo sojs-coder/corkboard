@@ -231,9 +231,9 @@
     /* The grid is the only thing that scrolls sideways. */
     .pagebody > .sheet { flex:1 1 0; min-height:220px; overscroll-behavior:contain; }
     .tools { gap:6px; padding:4px 10px; }
-    .tools > form, .tools > label { max-width:100%; min-width:0; }
+    .tools > label { max-width:100%; min-width:0; }
     .select { max-width:100%; min-width:0; }
-    input,select { font-size:14px; min-width:0; max-width:100%; min-height:32px; }
+    input,select { font-size:16px; min-width:0; max-width:100%; min-height:32px; }
     .btn,select { min-height:32px; }
     .btn { padding:2px 9px; }
     .bar { padding:2px 0; }
@@ -252,7 +252,9 @@
     .shared { table-layout:fixed; }
     .shared tr > :first-child { width:42%; max-width:none; overflow-wrap:anywhere; }
     .shared td { padding-top:6px; padding-bottom:6px; font-size:13px; }
-    .shared .shared-field { display:block; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    /* Project rows have no details button, so long values and link names wrap. */
+    .shared td { overflow-wrap:anywhere; }
+    .shared .linked-row { display:block; max-width:none; overflow:visible; white-space:normal; }
     .linked-row { display:inline-block; max-width:160px; margin-right:6px; overflow:hidden; text-overflow:ellipsis; vertical-align:middle; }
     .shared-field { font-size:13px; }
     .foot { border-top:1px solid var(--rule); padding-bottom:calc(4px + env(safe-area-inset-bottom)); }
