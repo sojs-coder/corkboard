@@ -7,7 +7,10 @@
   import { send } from "./api";
 
   // The app frame: sidebar of sheets and boards, page on the right.
-  let { children, focusMobile = false }: { children: Snippet; focusMobile?: boolean } = $props();
+  // On phones a page can put its own bar next to the menu button, and its own
+  // view switcher at the top of the drawer. Desktop ignores both.
+  type NavGroup = { label: string; items: { id: string; label: string; on?: boolean; ghost?: boolean; run: () => void }[] };
+  let { children, focusMobile = false, mobileBar, mobileNav = [] }: { children: Snippet; focusMobile?: boolean; mobileBar?: Snippet; mobileNav?: NavGroup[] } = $props();
   const nav = $derived(page.data.nav as Nav | null);
   const path = $derived(page.url.pathname);
   const card = $derived(page.url.searchParams.get("card"));
@@ -53,11 +56,23 @@
 <div class="shell" class:focusMobile>
   <header class="mbar">
     <button class="burger" aria-label="Menu" aria-controls="side" aria-expanded={drawer} onclick={() => (drawer = !drawer)}><i></i><i></i><i></i></button>
-    <a class="brand" href="/tasks"><i></i>corkboard</a>
+    {#if mobileBar}{@render mobileBar()}{:else}<a class="brand" href="/tasks"><i></i>corkboard</a>{/if}
   </header>
   {#if drawer}<button class="scrim" aria-label="Close menu" onclick={() => (drawer = false)}></button>{/if}
   <nav class="side" id="side" class:open={drawer}>
     <a class="brand" href="/tasks"><i></i>corkboard</a>
+    {#if mobileNav.length}
+      <div class="mnav">
+        {#each mobileNav as group (group.label)}
+          <div class="lbl">{group.label}</div>
+          {#each group.items as item (item.id)}
+            <button class="nav" class:on={item.on} class:ghost={item.ghost} aria-current={item.on ? "page" : undefined}
+              onclick={() => { drawer = false; item.run(); }}>{item.label}</button>
+          {/each}
+        {/each}
+        <div class="lbl">Pages</div>
+      </div>
+    {/if}
     {#each PAGES as [href, label] (href)}
       <a class="nav" class:on={path === href} {href}>{label}{#if count(href) != null}<small>{count(href)}</small>{/if}</a>
     {/each}
@@ -106,7 +121,7 @@
   .newboard { margin: 2px 8px; border: 0; border-bottom: 1px solid var(--ink); background: none; padding: 5px 0; font: inherit; outline: none; }
   .foot { margin-top: auto; padding-top: 12px; }
   .page { position: relative; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
-  .mbar, .scrim { display: none; }
+  .mbar, .scrim, .mnav { display: none; }
 
   @media (max-width: 720px) {
     .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -114,6 +129,8 @@
     .shell.focusMobile { grid-template-rows: minmax(0, 1fr); }
     .focusMobile .mbar { display: none; }
     .mbar .brand { margin: 0; }
+    .mnav { display: flex; flex-direction: column; gap: 1px; margin-bottom: 4px; }
+    .mnav .lbl:first-child { margin-top: 0; }
     .burger { width: 44px; height: 44px; display: grid; place-content: center; gap: 4px; background: none; border: 0; padding: 0; cursor: pointer; }
     .burger i { display: block; width: 18px; height: 2px; background: var(--ink); }
     .scrim { display: block; position: fixed; inset: 0; z-index: 60; background: #0004; border: 0; padding: 0; }
