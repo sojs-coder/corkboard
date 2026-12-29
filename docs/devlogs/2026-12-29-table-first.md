@@ -16,9 +16,17 @@ This remains an opt-in spreadsheet preview. Nothing runs a database migration at
 3. Verify private object lengths from the app environment with `CORKBOARD_VERIFY_OBJECT_STORAGE=yes node .../verify-object-storage.mjs`. It does read-only database queries and bounded HEADs to the same private objects, not file downloads or copies. Confirm the DB-backed count and object-backed count match the same inventory audit; any missing object, bad length, unavailable inventory, or source dangling reference is a stop. Verify downloaded bytes and authorization against the existing route in a disposable test, not with real users' file contents.
 4. `parity.sql` is a gate, not a migration runner. A changed value or unmatched identity increments both relevant differences. Stop on any mismatch, timeout, unexpected schema, or loss of access. Never run plain `backfill.sql` against production by itself: it commits. Do not change the draft flag, production reads, or schema while investigating.
 
-## Future rollout and rollback
+## Writable cutover
 
-- Before a permanent copy, verify a fresh restorable production backup on a separate environment and the existing bucket retention; get review of the exact commit and the deploy configuration. Use a maintenance window or a reviewed synchronization plan so the old writes cannot change source rows between the final snapshot, parity check and activation. The final import runner must put schema, copy and `parity.sql` in one transaction, stop rather than commit on any error, and keep the old tables and bucket unmodified. Rerunning this draft on changed source data is intentionally not reconciliation.
-- The initial live step is a read-only `/tables-draft` preview. Merge and verify the exact Railway revision with flags still off. In a separately approved release action after the final copy and parity gate, set `CORKBOARD_TABLES_DRAFT=on` and leave `CORKBOARD_TABLES_WRITE` unset. Check production health, owner/member/no-access behavior, and aggregate data parity again. Mark the preview as a snapshot; if normal legacy writes resume, use a reviewed refresh/reconciliation plan before relying on freshness. Existing endpoints and integrations still use the old model.
-- Do not switch the default screen, enable edits or retire old endpoints without a tested single-writer or reconciliation strategy, complete feature parity, an access review and the ability to roll back changes made in the new model. In particular, the draft does not implement bidirectional sync or a writable cutover.
-- Roll the preview back first by turning `CORKBOARD_TABLES_DRAFT` off and verifying the old UI, downloads, API, and health. If the deploy is faulty, redeploy the last verified app revision. Retain the isolated copy for investigation; don't drop it or delete bucket data without a separate review. Before enabling any future writes, agree how to retain any new rows and replay them on rollback.
+The app, MCP and the Google Tasks and GitHub sync jobs keep writing their own tables. Postgres triggers (`live-sync.sql`) write the table model in the same transaction, so no writer can be missed. Edits to imported rows in `/tables-draft` go through the app's own write paths. The app tables stay complete; retiring them is a separate, later change.
+
+1. Merge and verify the deploy with both flags off. Keep a locked, restore-checked backup.
+2. Rehearse: `node scripts/table-first/cutover.mjs --rehearse` piped to `psql -XAtq -v ON_ERROR_STOP=1` as the app database role. It ends in rollback.
+3. Run it again without `--rehearse`. One transaction locks the source tables (writes wait, reads continue), copies, installs the triggers, runs `parity.sql` and commits only if every check passes.
+4. Set `CORKBOARD_TABLES_DRAFT=on` and `CORKBOARD_TABLES_WRITE=on`, redeploy, then check health, access and parity.
+
+Rollback: run `rollback.sql` (drops the triggers) and turn both flags off. No write is lost and nothing needs a restore. Rows that exist only in the table view (added rows, Quick notes, user columns) stay in `cork_tables` and are not shown by the old screens. Before a second cutover, export those rows and remove the `cork_tables` and `cork_read` schemas.
+
+A trigger error aborts the write that caused it. If writes start failing after cutover, roll back first and investigate after.
+
+`live-sync-test.mjs` runs the real app against a disposable database and checks full parity after cutover, app writes, table edits, deletes, account removal and concurrent writes, then checks rollback.
