@@ -23,7 +23,8 @@ Adding a source is one entry in that file.
 - Feed columns are read-only. Sorting and filtering work on them.
 - GitHub sync is one way, every 10 minutes: one request per repo after the first run (`since`). Pull requests are skipped. A task deleted here stays deleted.
 - Synced issues are **not** copied to Google Tasks, since a repo can hold hundreds.
-- A board that syncs the same repo does not make a second task for an issue the feed already tracks.
+- A board that syncs the same repo does not make a second task for an issue a feed has tracked, and does not bring a deleted one back. The issue-to-task record is kept per account and repo, so it survives removing and re-adding the feed.
+- One rows feed per account and repo, enforced by a unique index.
 - Tables `cb_feed*` are created on first use; no manual migration. Secrets are sealed with `SECRETS_KEY`.
 - Stock quotes use an undocumented Yahoo endpoint and can break without notice.
 - A column feed looks up at most 100 distinct keys per run.
