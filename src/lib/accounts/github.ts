@@ -234,8 +234,11 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
 async function ensureIssueTasks(accountId: string, boardId: string, issues: Issue[]): Promise<Task[]> {
   if (!issues.length) return [];
   const tasks = await listTasks(accountId, { boardId });
+  // Issues a data feed already turned into tasks outside this board aren't tracked twice.
+  const fed = new Set((await listTasks(accountId)).flatMap((t) => (t.src === "github-feed" && t.github?.issue ? [refKey(t.github.repo, t.github.issue)] : [])));
   for (const it of issues) {
     const ex = tasks.find((t) => (it.pr ? t.github?.pr : t.github?.issue) === it.n && t.github!.repo.toLowerCase() === it.repo.toLowerCase());
+    if (!ex && !it.pr && fed.has(refKey(it.repo, it.n))) continue;
     if (!ex) {
       const github = it.pr ? { repo: it.repo, pr: it.n, url: it.url, draft: !!it.draft, state: "open" as const } : { repo: it.repo, issue: it.n, url: it.url };
       const t = await createTask(accountId, { boardId, itemId: it.itemId, title: `${it.pr ? "PR " : ""}#${it.n} ${it.title}`.slice(0, 500), src: "github", github });
