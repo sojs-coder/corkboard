@@ -9,6 +9,8 @@ import type { Account } from "./service";
 
 export const CODE_MINUTES = 10;
 export const CODE_SUBJECT = "Your Corkboard sign-in code";
+/** A code email, or a reply to or forward of one. */
+export const isCodeMail = (subject: string) => subject.toLowerCase().includes(CODE_SUBJECT.toLowerCase());
 const CODE_DIGITS = 8;
 const CODE_TRIES = 5;
 const RESEND_SECONDS = 60;
