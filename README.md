@@ -217,6 +217,10 @@ so run it where Playwright is installed.
 - Failed passwords and keys are slowed to one try per second.
 - Search engines are told not to index the site.
 
+### Reading email on a phone
+
+Open a thread for a full-screen reader. Tap Reply to expand the composer; Minimize keeps the draft while that thread stays open. Email shows attached and embedded raster images automatically for senders whose addresses are saved in People. Web images always require **Load images** because their hosts can see the request. Original attachments can still be downloaded.
+
 ## Accounts
 
 With the Postgres backend (`DATABASE_URL` set), the site has accounts. There
