@@ -1,3 +1,4 @@
+import { googleTokenCache } from "./token-cache";
 import { randomBytes } from "node:crypto";
 import { pool } from "../accounts/db";
 import { canStoreTokens, seal, unseal } from "../accounts/secrets";
@@ -65,7 +66,7 @@ export async function finishConnect(accountId: string, code: string, redirectUri
      on conflict (account_id, email) do update set refresh_token = excluded.refresh_token, scopes = excluded.scopes returning id`,
     [randomBytes(12).toString("base64url"), accountId, info.email.toLowerCase(), seal(tok.refresh_token), tok.scope],
   );
-  cache.set(r.rows[0].id, { token: tok.access_token, until: Date.now() + (tok.expires_in - 60) * 1000 });
+  cache.set(accountId, r.rows[0].id, tok.access_token, tok.expires_in);
   return info.email;
 }
 
@@ -79,19 +80,19 @@ export async function removeGoogleAccount(accountId: string, id: string): Promis
   const r = await pool().query<{ refresh_token: string }>(
     "delete from cb_google_accounts where id = $2 and account_id = $1 returning refresh_token", [accountId, id]);
   const sealed = r.rows[0]?.refresh_token;
-  cache.delete(id);
+  cache.delete(accountId, id);
   const token = sealed && unseal(sealed);
   // Best effort: also revoke the grant at Google.
   if (token) fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, { method: "POST" }).catch(() => {});
   return !!sealed;
 }
 
-const cache = new Map<string, { token: string; until: number }>();
+const cache = googleTokenCache();
 
 /** A fresh access token for one of the account's Google accounts. */
 export async function accessToken(accountId: string, googleAccountId: string): Promise<string> {
-  const hit = cache.get(googleAccountId);
-  if (hit && hit.until > Date.now()) return hit.token;
+  const hit = cache.get(accountId, googleAccountId);
+  if (hit) return hit;
   const r = await pool().query<{ refresh_token: string }>(
     "select refresh_token from cb_google_accounts where id = $2 and account_id = $1", [accountId, googleAccountId]);
   const refresh = r.rows[0] && unseal(r.rows[0].refresh_token);
@@ -106,7 +107,7 @@ export async function accessToken(accountId: string, googleAccountId: string): P
   });
   if (!res.ok) throw new GoogleError("Google sign-in expired. Reconnect this account on the Account page.", 401);
   const tok = (await res.json()) as { access_token: string; expires_in: number };
-  cache.set(googleAccountId, { token: tok.access_token, until: Date.now() + (tok.expires_in - 60) * 1000 });
+  cache.set(accountId, googleAccountId, tok.access_token, tok.expires_in);
   return tok.access_token;
 }
 
