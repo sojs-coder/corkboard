@@ -10,6 +10,8 @@
   type Original = {family:'item'|'task';payload:unknown;files:FileLink[]};
   type Originals = {entries:{scope:string;key:string;payload:unknown;files:FileLink[]}[];truncated:boolean};
   type OriginalKind = 'column'|'person_fields';
+  // Set by the app itself; editing them here would break files, types or sync.
+  const fixed = ['kind','file_id','file_name','people','source'];
   type Grid = {columns:{id:string,label:string,slug:string}[]; rows:{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:Link[],imported:boolean}[]; truncated:boolean};
   let pageOffset=$state(0), projectOffset=$state(0), originalOffset=$state(0);
   let original=$state<Original>(), originals=$state<Originals>(), originalsKind=$state<OriginalKind>(), detailError=$state('');
@@ -162,8 +164,8 @@
       {#if grid}
         <div class="sheet"><table class="sh"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{c.label}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
           <tbody>{#each grid.rows as r (r.id)}<tr>
-            <td><input aria-label="Name" readonly={!data.writable || r.imported} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /></td>
-            {#each grid.columns as c (c.id)}<td><input aria-label={c.label} readonly={!data.writable || r.imported} value={r.cells[c.id] ?? ''} onchange={(e)=>change({op:'cell',row:r.id,column:c.id,value:e.currentTarget.value})} /></td>{/each}
+            <td><input aria-label="Name" readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /></td>
+            {#each grid.columns as c (c.id)}<td><input aria-label={c.label} readonly={!data.writable || (r.imported && fixed.includes(c.slug))} value={r.cells[c.id] ?? ''} onchange={(e)=>change({op:'cell',row:r.id,column:c.id,value:e.currentTarget.value})} /></td>{/each}
             <td>{#each r.projects as p (p.id)}<div>{p.name} {#if data.writable && !r.imported}<button class="btn" disabled={busy} aria-label={`Remove from ${p.name}`} onclick={()=>change({op:'unshare',row:r.id,project:p.id})}>×</button>{/if}</div>{/each}
               {#if data.writable && !r.imported}{#if projectRow === r.id}
                 <form onsubmit={async(e)=>{e.preventDefault();if(await change({op:'project',row:r.id,project})) projectRow='';}}>
@@ -172,7 +174,7 @@
                 </form>
               {:else}<button class="btn" onclick={()=>{projectRow=r.id;project='';}}>+ Project</button>{/if}{/if}
             </td><td>{#each r.links as l (l.id)}<span class="linked-row">{l.name}{l.color ? ` (${l.color})` : ''}</span>{/each}
-              {#if data.writable && !r.imported}{#if linking === r.id}
+              {#if data.writable}{#if linking === r.id}
                 <form onsubmit={lookup}><input aria-label="Find row to link" bind:value={search} maxlength="120" /><button class="btn" disabled={search.trim().length<2}>Find</button><button class="btn" type="button" onclick={()=>startLink('')}>Cancel</button></form>
                 {#if linkError}<p role="alert">{linkError}</p>{/if}
                 {#if targets}{#each targets as target (target.id)}<button class="btn" disabled={busy} onclick={async()=>{if(await change({op:'link',from:r.id,to:target.id})) startLink('');}}>{target.name} · {target.table}</button>{:else}<p>No matching rows.</p>{/each}{/if}
