@@ -9,6 +9,7 @@ import { BoardDbStore } from "../store/account";
 import { pool } from "./db";
 import { createTask, listTasks, updateTask, type TaskInput } from "./sheets";
 import { afterTaskChange } from "./taskHooks";
+import { fedIssues, withIssueLock } from "./feeds/schema";
 import { MAX_NOTES, type Task } from "../sheets";
 
 /**
@@ -233,9 +234,13 @@ export async function syncBoard(accountId: string, store: BoardStore, targets: s
 /** One task per pinned open issue or PR: reuses a board task already tracking it (attaching the pin), else makes one. */
 async function ensureIssueTasks(accountId: string, boardId: string, issues: Issue[]): Promise<Task[]> {
   if (!issues.length) return [];
+  return withIssueLock(accountId, () => trackIssues(accountId, boardId, issues));
+}
+
+async function trackIssues(accountId: string, boardId: string, issues: Issue[]): Promise<Task[]> {
   const tasks = await listTasks(accountId, { boardId });
-  // Issues a data feed already turned into tasks outside this board aren't tracked twice.
-  const fed = new Set((await listTasks(accountId)).flatMap((t) => (t.src === "github-feed" && t.github?.issue ? [refKey(t.github.repo, t.github.issue)] : [])));
+  // A data feed already made these: not tracked twice, and not brought back once deleted.
+  const fed = await fedIssues(accountId);
   for (const it of issues) {
     const ex = tasks.find((t) => (it.pr ? t.github?.pr : t.github?.issue) === it.n && t.github!.repo.toLowerCase() === it.repo.toLowerCase());
     if (!ex && !it.pr && fed.has(refKey(it.repo, it.n))) continue;
