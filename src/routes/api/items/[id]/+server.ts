@@ -1,3 +1,4 @@
+import { isNativeDataConflict, nativeDataConflictResponse } from "#lib/accounts/table-conflict";
 import type { RequestHandler } from "./$types";
 import { boardAccess } from "#lib/access";
 import { cleanPatch, isId } from "#lib/validate";
@@ -20,6 +21,6 @@ export const DELETE: RequestHandler = async ({ request: req, params }) => {
   if (access.denied) return access.denied;
   const { id } = params;
   if (!isId(id)) return Response.json({ error: "Bad id" }, { status: 400 });
-  await access.store.deleteItem(id);
+  try { await access.store.deleteItem(id); } catch (e) { if (isNativeDataConflict(e)) return nativeDataConflictResponse(); throw e; }
   return new Response(null, { status: 204 });
 };
