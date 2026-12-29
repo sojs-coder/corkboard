@@ -1,8 +1,10 @@
 import { pool } from './db';
 import { z } from 'zod';
-import { isId } from '../validate';
+import { cleanContact, cleanPatch, isId } from '../validate';
+import type { Contact, Item } from '../types';
+import { liftTodo } from './todos';
 import { randomUUID } from 'node:crypto';
-import { BoardDbStore } from '../store/account';
+import type { PoolClient } from 'pg';
 import { cleanTaskInput, createTask, updateTask } from './sheets';
 import { afterTaskChange } from './taskHooks';
 
@@ -35,7 +37,9 @@ const rowVisible = (r: string, account: string) => `(not exists (select 1 from c
   or exists (select 1 from cork_tables.legacy_access g where g.row_id=${r}.id and g.account_id=${account}))`;
 export async function draftTablesReady() {
   if (!tableDraftEnabled()) return false;
-  return Boolean((await pool().query("select to_regclass('cork_tables.legacy_access') as found")).rows[0]?.found);
+  const db=pool();
+  if (!(await db.query("select to_regclass('cork_tables.release_state') is not null as found")).rows[0]?.found) return false;
+  return Boolean((await db.query("select 1 from cork_tables.release_state where singleton and mode<>'disabled'")).rowCount);
 }
 const slug = (s: string) => (s.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').replace(/^[^a-z]+/,'') || 'custom').slice(0,48);
 export async function tableCatalog(account: string) {
@@ -50,10 +54,10 @@ export async function readProjectGrid(account: string, project: string, offset =
     select p.id,p.name,coalesce((select jsonb_agg(to_jsonb(item)) from (
       select r.id,r.name, (a.id is not null) as imported, coalesce((select jsonb_agg(
         jsonb_build_object('label',c.label,'value',v.value) order by c.position,c.id)
-        from cork_tables.cells v join cork_tables.columns c on c.id=v.column_id where v.row_id=r.id and (not c.owner_only or r.account_id=$1)
+        from cork_tables.all_cells v join cork_tables.all_columns c on c.id=v.column_id where v.row_id=r.id and (not c.owner_only or r.account_id=$1)
       ),'[]'::jsonb) as fields,
       coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id)
-        from cork_tables.links l join cork_tables.rows t on t.id=l.to_row
+        from cork_tables.all_links l join cork_tables.rows t on t.id=l.to_row
         join cork_tables.project_rows tr on tr.row_id=t.id and tr.project_id=p.id
         where l.from_row=r.id and l.source_kind in ('board','task')
           and (l.source_scope=p.id or (l.source_kind='task' and a.family='task'))
@@ -74,14 +78,14 @@ export async function findLinkTargets(account: string, row: string, term: string
     select r.id,r.name,t.label as "table" from cork_tables.rows r join cork_tables.tables t on t.id=r.table_id
     where r.account_id=$1 and ${rowVisible('r','$1')} and r.id<>$2 and strpos(lower(r.name),lower($3))>0
       and exists(select 1 from cork_tables.rows origin where origin.id=$2 and origin.account_id=$1 and ${rowVisible('origin','$1')})
-      and not exists(select 1 from cork_tables.links l where l.from_row=$2 and l.to_row=r.id)
+      and not exists(select 1 from cork_tables.all_links l where l.from_row=$2 and l.to_row=r.id)
     order by r.name,t.label,r.id limit 20`,[account,row,term]);
   return rows;
 }
 export async function readGrid(account: string, input: z.infer<typeof queryGrid>) {
   const db = pool();
   if (!(await db.query('select 1 from cork_tables.tables where id=$1 and account_id=$2',[input.table,account])).rowCount) return null;
-  const {rows:columns} = await db.query<{id:string,label:string,slug:string}>(`select c.id,c.label,c.slug from cork_tables.columns c join cork_tables.tables t on t.id=c.table_id
+  const {rows:columns} = await db.query<{id:string,label:string,slug:string}>(`select c.id,c.label,c.slug from cork_tables.all_columns c join cork_tables.tables t on t.id=c.table_id
     where c.table_id=$1 and t.account_id=$2 order by position,c.id limit 80`,[input.table,account]);
   const params: string[] = [input.table,account];
   const sql: string[] = [];
@@ -90,7 +94,7 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
     if (f.column !== 'name') {
       if (!columns.some(c=>c.id===f.column)) return null;
       params.push(f.column);
-      expr = `(select value from cork_tables.cells where row_id=r.id and column_id=$${params.length})`;
+      expr = `(select value from cork_tables.all_cells where row_id=r.id and column_id=$${params.length})`;
     }
     if (f.op === 'blank') sql.push(`coalesce(${expr}, '') = ''`);
     else {
@@ -103,7 +107,7 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
   if (input.sortBy !== 'name') {
     if (!columns.some(c=>c.id===input.sortBy)) return null;
     params.push(input.sortBy);
-    sortExpr = `(select value from cork_tables.cells where row_id=r.id and column_id=$${params.length})`;
+    sortExpr = `(select value from cork_tables.all_cells where row_id=r.id and column_id=$${params.length})`;
   }
   params.push(String(input.offset));
   const offsetParam = `$${params.length}::integer`;
@@ -112,9 +116,9 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
     await client.query('begin read only');
     await client.query("set local statement_timeout = '2s'");
     const {rows} = await client.query<{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:TableLink[],imported:boolean}>(`select r.id,r.name,(a.id is not null) as imported,
-      coalesce((select jsonb_object_agg(c.column_id,c.value) from cork_tables.cells c where c.row_id=r.id),'{}'::jsonb) as cells,
+      coalesce((select jsonb_object_agg(c.column_id,c.value) from cork_tables.all_cells c where c.row_id=r.id),'{}'::jsonb) as cells,
       coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name)) from cork_tables.project_rows pr join cork_tables.projects p on p.id=pr.project_id join cork_tables.project_members pm on pm.project_id=p.id and pm.account_id=$2 where pr.row_id=r.id),'[]'::jsonb) as projects,
-      coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id) from cork_tables.links l join cork_tables.rows t on t.id=l.to_row where l.from_row=r.id and (t.account_id=$2 or l.source_kind='task') and ${rowVisible('t','$2')}),'[]'::jsonb) as links
+      coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id) from cork_tables.all_links l join cork_tables.rows t on t.id=l.to_row where l.from_row=r.id and (t.account_id=$2 or l.source_kind='task') and ${rowVisible('t','$2')}),'[]'::jsonb) as links
       from cork_tables.rows r left join cork_tables.legacy_rows a on a.id=r.id
       where r.table_id=$1 and r.account_id=$2 and ${rowVisible('r','$2')} ${sql.length ? `and ${sql.join(' and ')}` : ''}
       order by ${sortExpr} ${input.descending ? 'desc' : 'asc'} nulls last, r.id limit 201 offset ${offsetParam}`,params);
@@ -124,38 +128,53 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
   }
 }
 type Source = {id:string;family:'item'|'task';scope:string;source_id:string;payload:any};
-async function syncInstalled() {
-  return Boolean((await pool().query("select 1 from pg_trigger where tgname='cork_sync' and tgrelid='public.cb_tasks'::regclass")).rowCount);
-}
-async function importedSource(account: string, row: string) {
-  return (await pool().query<Source>(`select a.id,a.family,a.scope,a.source_id,a.payload from cork_tables.legacy_rows a
+async function importedSource(db:PoolClient, account: string, row: string) {
+  return (await db.query<Source>(`select a.id,a.family,a.scope,a.source_id,a.payload from cork_tables.legacy_rows a
     join cork_tables.rows r on r.id=a.id where a.id=$1 and r.account_id=$2
     and exists (select 1 from cork_tables.legacy_access g where g.row_id=a.id and g.account_id=$2)`,[row,account])).rows[0];
 }
-const CONTACT_COLUMNS: Record<string,string> = {email:'email',company:'company',phone:'phone',role:'role',website:'website',notes:'description'};
+const CONTACT_COLUMNS: Record<string,Exclude<keyof Contact,'custom'>> = {email:'email',company:'company',phone:'phone',role:'role',website:'website',notes:'description'};
 const TASK_COLUMNS: Record<string,string> = {status:'status',due:'due',hard_due:'hardDue',notes:'notes'};
 /** Without the triggers, an edit would not come back to this view, so refuse it. */
-async function writeImported(account: string, source: Source, m: z.infer<typeof mutateGrid>) {
-  if (!('row' in m) || !(await syncInstalled())) return;
-  const db = pool();
+async function writeImported(db:PoolClient, account: string, source: Source, m: z.infer<typeof mutateGrid>, hooks:(()=>Promise<unknown>)[]) {
+  if (!('row' in m)) return;
   const done = {id:source.id};
   const task = async (patch: Record<string,unknown>) => {
     const input = cleanTaskInput(patch,false);
-    const saved = input && await updateTask(account,source.source_id,input);
+    const saved = input && await updateTask(account,source.source_id,input,db);
     if (!saved) return;
-    await afterTaskChange(account,saved,'updated');
+    hooks.push(()=>afterTaskChange(account,saved,'updated'));
     return done;
   };
-  const item = async (patch: Record<string,unknown>) =>
-    (await new BoardDbStore(db,source.scope).patchItem(source.source_id,patch)) ? done : undefined;
+  // The membership row is locked for the write, so concurrent revocation
+  // either wins first or waits. Merge a single contact key into current data.
+  const item = async (patch: Record<string,unknown>, key?: Exclude<keyof Contact,'custom'>) => {
+    const clean=cleanPatch(patch);
+    const contact=key ? cleanContact(patch.contact) : undefined;
+    if (key && !contact) return;
+    const {f,contact: _contact,...rest}=clean;
+    if (!key && !Object.keys(rest).length && !Object.keys(f ?? {}).length) return;
+    const saved=(await db.query<{data:Item}>(`with allowed as materialized (
+      select board_id from public.cb_board_members where board_id=$1 and account_id=$2 for key share
+    ) update public.cb_items i set data=i.data || $4::jsonb
+      || case when $5::jsonb is null then '{}'::jsonb else jsonb_build_object('f',jsonb_strip_nulls(coalesce(i.data->'f','{}') || $5::jsonb)) end
+      || case when $6::text is null then '{}'::jsonb else jsonb_build_object('contact',
+         (case when jsonb_typeof(i.data->'contact')='object' then i.data->'contact' else '{}'::jsonb end)
+         || jsonb_build_object($6::text,$7::text)) end, updated_at=now()
+      from allowed where i.board_id=allowed.board_id and i.id=$3 and ($6::text is null or i.data->>'kind'='contact') returning i.data`,
+      [source.scope,account,source.source_id,JSON.stringify({...rest,updatedAt:new Date().toISOString()}),f?JSON.stringify(f):null,key??null,key?contact?.[key]:null])).rows[0];
+    if (!saved) return;
+    if (rest.text!==undefined) hooks.push(()=>liftTodo(account,source.scope,saved.data));
+    return done;
+  };
   if (m.op==='rename') return source.family==='task' ? task({title:m.name}) : item({text:m.name});
   if (m.op!=='cell') return;
-  const column = (await db.query<{slug:string;position:number}>(`select c.slug,c.position from cork_tables.columns c
+  const column = (await db.query<{slug:string;position:number}>(`select c.slug,c.position from cork_tables.all_columns c
     join cork_tables.rows r on r.table_id=c.table_id where c.id=$1 and r.id=$2`,[m.column,source.id])).rows[0];
   if (!column) return;
   if (column.slug.startsWith('legacy_')) {
-    const custom = (await db.query<{id:string}>(`select id from public.cb_columns where 'legacy_'||md5(id)=$1 and type='text' and scope=$2`,
-      [column.slug, source.family==='task' ? 'tasks' : `board:${source.scope}`])).rows[0];
+    const custom = (await db.query<{id:string}>(`select id from public.cb_columns where 'legacy_'||md5(id)=$1 and type='text' and scope=$2 and ($2<>'tasks' or account_id=$3)`,
+      [column.slug, source.family==='task' ? 'tasks' : `board:${source.scope}`,account])).rows[0];
     if (!custom) return;
     return source.family==='task' ? task({fields:{[custom.id]:m.value || null}}) : item({f:{[custom.id]:m.value || null}});
   }
@@ -168,39 +187,58 @@ async function writeImported(account: string, source: Source, m: z.infer<typeof 
   if (source.family==='task') return Object.hasOwn(TASK_COLUMNS,column.slug) ? task({[TASK_COLUMNS[column.slug]]:m.value}) : undefined;
   if (column.slug==='original_text') return item({text:m.value});
   if (source.payload?.kind!=='contact' || !Object.hasOwn(CONTACT_COLUMNS,column.slug)) return;
-  const current = (await db.query<{contact:Record<string,unknown>|null}>(`select data->'contact' as contact from public.cb_items where board_id=$1 and id=$2`,[source.scope,source.source_id])).rows[0];
-  return current ? item({contact:{...current.contact,[CONTACT_COLUMNS[column.slug]]:m.value}}) : undefined;
+  const key=CONTACT_COLUMNS[column.slug];
+  return item({contact:{[key]:m.value}},key);
 }
 export async function writeGrid(account: string, m: z.infer<typeof mutateGrid>) {
   if (!tableDraftWritable()) return;
-  const db = pool();
+  const db=await pool().connect();
+  const hooks:(()=>Promise<unknown>)[]=[];
+  let result;
+  try {
+    await db.query('begin');
+    const state=(await db.query<{mode:string}>("select mode from cork_tables.release_state where singleton and mode<>'disabled' for share")).rows[0];
+    if (state) result=await writeGridInTransaction(db,account,m,state.mode==='live',hooks);
+    await db.query('commit');
+  } catch (err) { await db.query('rollback'); throw err; }
+  finally { db.release(); }
+  for (const run of hooks) await run();
+  return result;
+}
+async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typeof mutateGrid>,live:boolean,hooks:(()=>Promise<unknown>)[]) {
   // Imported rows are edited through the app's own write paths, so both views
   // and the Google/GitHub sync hooks see one record.
   if ('row' in m) {
-    const source = await importedSource(account,m.row);
-    if (source) return writeImported(account,source,m);
+    const source = await importedSource(db,account,m.row);
+    if (source) return live ? writeImported(db,account,source,m,hooks) : undefined;
+    if ((await db.query('select 1 from cork_tables.legacy_rows where id=$1',[m.row])).rowCount) return;
   }
   if (m.op==='link') {
-    const [from,to] = [await importedSource(account,m.from), await importedSource(account,m.to)];
-    if (from && to && from.family==='item' && to.family==='item' && from.scope===to.scope && from.id!==to.id && await syncInstalled()) {
+    const [from,to] = [await importedSource(db,account,m.from), await importedSource(db,account,m.to)];
+    const imported = (await db.query('select count(*)::int as n from cork_tables.legacy_rows where id in ($1,$2)',[m.from,m.to])).rows[0].n;
+    if (imported && (!live || imported!==Number(Boolean(from))+Number(Boolean(to)))) return;
+    if (from && to && from.family==='item' && to.family==='item' && from.scope===to.scope && from.id!==to.id && live) {
       const exists = await db.query('select 1 from public.cb_links where board_id=$1 and from_id=$2 and to_id=$3',[from.scope,from.source_id,to.source_id]);
       if (exists.rowCount) return;
-      await new BoardDbStore(db,from.scope).putLink({id:randomUUID(),from:from.source_id,to:to.source_id,color:'red'});
-      return {id:m.from};
+      const inserted=await db.query(`insert into public.cb_links(board_id,id,from_id,to_id,color)
+        select board_id,$3,$4,$5,'red' from public.cb_board_members where board_id=$1 and account_id=$2
+        for key share returning id`,[from.scope,account,randomUUID(),from.source_id,to.source_id]);
+      return inserted.rowCount ? {id:m.from} : undefined;
     }
   }
   if (m.op==='add') {
     const tasks = await db.query("select 1 from cork_tables.tables where id=$1 and account_id=$2 and slug='tasks'",[m.table,account]);
-    if (tasks.rowCount && await syncInstalled()) {
-      const task = await createTask(account,{title:m.name,src:'you'});
+    if (tasks.rowCount) {
+      if (!live) return;
+      const task = await createTask(account,{title:m.name,src:'you'},db);
       if (!task) return;
-      await afterTaskChange(account,task,'created');
+      hooks.push(()=>afterTaskChange(account,task,'created'));
       return (await db.query("select id from cork_tables.legacy_rows where family='task' and scope=$1 and source_id=$2",[account,task.id])).rows[0];
     }
   }
   switch (m.op) {
     case 'table': return (await db.query(`insert into cork_tables.tables(account_id,label,slug) select $1::text,$2,$3 where (select count(*) from cork_tables.tables where account_id=$1)<100 on conflict do nothing returning id`,[account,m.label,slug(m.label)])).rows[0];
-    case 'column': return (await db.query(`insert into cork_tables.columns(table_id,label,slug) select id,$3,$4 from cork_tables.tables where id=$1 and account_id=$2 and (select count(*) from cork_tables.columns where table_id=$1)<80 on conflict do nothing returning id`,[m.table,account,m.label,slug(m.label)])).rows[0];
+    case 'column': if (slug(m.label).startsWith('legacy_')) return; else return (await db.query(`insert into cork_tables.columns(table_id,label,slug) select id,$3,$4 from cork_tables.tables where id=$1 and account_id=$2 and (select count(*) from cork_tables.columns where table_id=$1)<80 on conflict do nothing returning id`,[m.table,account,m.label,slug(m.label)])).rows[0];
     case 'add': return (await db.query(`insert into cork_tables.rows(table_id,account_id,name) select id,account_id,$3 from cork_tables.tables where id=$1 and account_id=$2 returning id`,[m.table,account,m.name])).rows[0];
     case 'rename': return (await db.query(`update cork_tables.rows set name=$3,updated_at=now() where id=$1 and account_id=$2 returning id`,[m.row,account,m.name])).rows[0];
     case 'cell': return (await db.query(`insert into cork_tables.cells(row_id,column_id,table_id,value) select r.id,c.id,r.table_id,$4 from cork_tables.rows r join cork_tables.columns c using(table_id)
@@ -210,26 +248,22 @@ export async function writeGrid(account: string, m: z.infer<typeof mutateGrid>) 
     case 'unshare': return (await db.query(`delete from cork_tables.project_rows p using cork_tables.rows r
       where r.id=p.row_id and p.row_id=$1 and p.project_id=$2 and r.account_id=$3 returning p.row_id as id`,[m.row,m.project,account])).rows[0];
     case 'quick_note': {
-      const client = await db.connect();
-      try {
-        await client.query('begin');
-        const table = (await client.query(`insert into cork_tables.tables(account_id,label,slug) values($1,'Quick notes','quick_notes') on conflict(account_id,slug) do nothing returning id`,[account])).rows[0] ??
-          (await client.query(`select id from cork_tables.tables where slug='quick_notes' and account_id=$1`,[account])).rows[0];
-        const col = (await client.query(`insert into cork_tables.columns(table_id,label,slug) values($1,'Note','note') on conflict(table_id,slug) do nothing returning id`,[table.id])).rows[0] ??
-          (await client.query(`select id from cork_tables.columns where slug='note' and table_id=$1`,[table.id])).rows[0];
-        const row = (await client.query(`insert into cork_tables.rows(table_id,account_id,name) values($1,$2,$3) returning id`,[table.id,account,m.name])).rows[0];
-        await client.query(`insert into cork_tables.cells(row_id,column_id,table_id,value) values($1,$2,$3,$4)`,[row.id,col.id,table.id,m.note]);
+      if (m.project && !(await db.query('select 1 from public.cb_board_members where board_id=$1 and account_id=$2 for key share',[m.project,account])).rowCount) return;
+        const table = (await db.query(`insert into cork_tables.tables(account_id,label,slug) values($1,'Quick notes','quick_notes') on conflict(account_id,slug) do nothing returning id`,[account])).rows[0] ??
+          (await db.query(`select id from cork_tables.tables where slug='quick_notes' and account_id=$1`,[account])).rows[0];
+        const col = (await db.query(`insert into cork_tables.columns(table_id,label,slug) values($1,'Note','note') on conflict(table_id,slug) do nothing returning id`,[table.id])).rows[0] ??
+          (await db.query(`select id from cork_tables.columns where slug='note' and table_id=$1`,[table.id])).rows[0];
+        const row = (await db.query(`insert into cork_tables.rows(table_id,account_id,name) values($1,$2,$3) returning id`,[table.id,account,m.name])).rows[0];
+        await db.query(`insert into cork_tables.cells(row_id,column_id,table_id,value) values($1,$2,$3,$4)`,[row.id,col.id,table.id,m.note]);
         if (m.project) {
-          const attached = await client.query(`insert into cork_tables.project_rows(project_id,row_id)
+          const attached = await db.query(`insert into cork_tables.project_rows(project_id,row_id)
             select project_id,$1 from cork_tables.project_members where project_id=$2 and account_id=$3 returning row_id`,[row.id,m.project,account]);
-          if (!attached.rowCount) { await client.query('rollback'); return; }
+          if (!attached.rowCount) throw Error('Project membership changed while saving note');
         }
-        await client.query('commit'); return {...row, table:table.id};
-      } catch (error) { await client.query('rollback'); throw error; }
-      finally { client.release(); }
+      return {...row,table:table.id};
     }
     case 'link': return (await db.query(`insert into cork_tables.links(from_row,to_row) select a.id,b.id from cork_tables.rows a join cork_tables.rows b on a.account_id=b.account_id
-      where a.id=$1 and b.id=$2 and a.account_id=$3 and a.id<>b.id on conflict do nothing returning from_row as id`,[m.from,m.to,account])).rows[0];
+      where a.id=$1 and b.id=$2 and a.account_id=$3 and a.id<>b.id and ${rowVisible('a','$3')} and ${rowVisible('b','$3')} on conflict do nothing returning from_row as id`,[m.from,m.to,account])).rows[0];
   }
 }
 
