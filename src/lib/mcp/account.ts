@@ -14,7 +14,7 @@ import { deleteRoutine, listRoutines, listSessions, refreshSessions, setRoutine,
 import { deleteGoogleCopy, syncGoogleTasks } from "../google/tasks";
 import { GoogleError, googleAccounts, googleConfigured } from "../google/auth";
 import { attachment, cleanRecipients, inbox, isGid, modifyThread, oneLine, personEmails, send, thread } from "../google/gmail";
-import { CODE_SUBJECT } from "../accounts/loginCodes";
+import { isCodeMail } from "../accounts/loginCodes";
 import { cleanNewEvent, createEvent, listEvents } from "../google/calendar";
 import { allowed, hit } from "../ratelimit";
 
@@ -336,10 +336,9 @@ export function registerAccountTools(server: McpServer, me: string, scope: Board
       query = `${query} from:{${emails.join(" ")}}`.trim();
     }
     const tokens = page && Object.fromEntries(Object.entries(page).filter(([k]) => isGid(k)));
-    const r = await inbox(me, accounts, { q: query || undefined, unread: filter === "unread", tokens });
     // A sign-in code must not turn an MCP key into a web session.
-    const threads = r.threads.filter((t) => !t.subject.includes(CODE_SUBJECT));
-    return ok(`${threads.length} threads. ${DATA_NOTICE}`, { threads, page: Object.keys(r.tokens).length ? r.tokens : undefined, errors: r.errors });
+    const r = await inbox(me, accounts, { q: query || undefined, unread: filter === "unread", tokens, omit: isCodeMail });
+    return ok(`${r.threads.length} threads. ${DATA_NOTICE}`, { threads: r.threads, page: Object.keys(r.tokens).length ? r.tokens : undefined, errors: r.errors });
   }));
 
   tool("read_email_thread", {
@@ -350,7 +349,7 @@ export function registerAccountTools(server: McpServer, me: string, scope: Board
   }, ({ account, id }) => google(async () => {
     const t = await thread(me, account, id);
     const messages = t.messages
-      .filter((m) => !m.subject.includes(CODE_SUBJECT))
+      .filter((m) => !isCodeMail(m.subject))
       .map(({ html, unsub, ...m }) => ({ ...m, ...(m.text.trim() ? {} : { html }) }));
     return ok(`${messages.length} messages. ${DATA_NOTICE}`, { id: t.id, account, messages });
   }));
