@@ -1,6 +1,6 @@
 import { randomInt, timingSafeEqual } from "node:crypto";
 import { googleAccounts, googleConfigured } from "../google/auth";
-import { send } from "../google/gmail";
+import { parseFrom, send } from "../google/gmail";
 import { hashSecret, normalizeEmail } from "./core.mjs";
 import { pool } from "./db";
 import type { Account } from "./service";
@@ -9,8 +9,25 @@ import type { Account } from "./service";
 
 export const CODE_MINUTES = 10;
 export const CODE_SUBJECT = "Your Corkboard sign-in code";
-/** A code email, or a reply to or forward of one. */
-export const isCodeMail = (subject: string) => subject.toLowerCase().includes(CODE_SUBJECT.toLowerCase());
+
+/**
+ * The one rule for what an MCP key may not see, so it can't turn into a web
+ * session: a whole thread is withheld if any message in it is a code email
+ * (the code subject, from an address codes are sent from), or has no sender
+ * to judge that by.
+ */
+export async function codeThreadCheck(accountId: string): Promise<(messages: { from: string; subject: string }[]) => boolean> {
+  const r = await pool().query<{ email: string }>(
+    "select email from cb_accounts where id = $1 union select email from cb_google_accounts where account_id = $1",
+    [accountId],
+  );
+  const senders = new Set(r.rows.map((x) => x.email.toLowerCase()));
+  const resend = process.env.LOGIN_EMAIL_FROM;
+  if (resend) senders.add(parseFrom(resend).email.toLowerCase());
+  const subject = CODE_SUBJECT.toLowerCase();
+  return (messages) =>
+    messages.some((m) => !m.from || (senders.has(m.from.toLowerCase()) && m.subject.toLowerCase().includes(subject)));
+}
 const CODE_DIGITS = 8;
 const CODE_TRIES = 5;
 const RESEND_SECONDS = 60;
