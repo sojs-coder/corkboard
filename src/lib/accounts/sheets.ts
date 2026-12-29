@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
 import type { Column, Fields, Scope, Task, TaskGithub, TaskGoogle, TaskStatus } from "../sheets";
 import { cleanAttachments, cleanFields, isDate, MAX_NOTES, sectionsOf, TASK_STATUSES, type TaskAttachment } from "../sheets";
 import { contactKey } from "../contacts";
@@ -9,6 +10,7 @@ import { pool } from "./db";
 // loose task (board_id null).
 
 const VISIBLE = `(t.board_id in (select board_id from cb_board_members where account_id = $1) or (t.board_id is null and t.account_id = $1))`;
+type QueryDb = Pick<Pool,"query">;
 const MEMBER = (n: number) => `exists (select 1 from cb_board_members m where m.board_id = $${n} and m.account_id = $1)`;
 
 type TaskRow = {
@@ -32,8 +34,8 @@ export async function listTasks(accountId: string, opts: { boardId?: string } = 
   return r.rows.map(toTask);
 }
 
-export async function getTask(accountId: string, id: string): Promise<Task | null> {
-  const r = await pool().query<TaskRow>(`select ${TASK_COLS} from cb_tasks t where t.id = $2 and ${VISIBLE}`, [accountId, id]);
+export async function getTask(accountId: string, id: string, db: QueryDb = pool()): Promise<Task | null> {
+  const r = await db.query<TaskRow>(`select ${TASK_COLS} from cb_tasks t where t.id = $2 and ${VISIBLE}`, [accountId, id]);
   return r.rows[0] ? toTask(r.rows[0]) : null;
 }
 
@@ -60,16 +62,16 @@ export function cleanTaskInput(input: unknown, creating: boolean): TaskInput | n
   return out;
 }
 
-async function canUseBoard(accountId: string, boardId: string | null | undefined) {
+async function canUseBoard(accountId: string, boardId: string | null | undefined, db: QueryDb) {
   if (!boardId) return true;
-  const r = await pool().query(`select ${MEMBER(2)} as ok`, [accountId, boardId]);
+  const r = await db.query(`select ${MEMBER(2)} as ok`, [accountId, boardId]);
   return !!r.rows[0]?.ok;
 }
 
 /** Null when the board isn't one of the account's. */
-export async function createTask(accountId: string, input: TaskInput & { title: string }): Promise<Task | null> {
-  if (!(await canUseBoard(accountId, input.boardId))) return null;
-  const r = await pool().query<{ id: string }>(
+export async function createTask(accountId: string, input: TaskInput & { title: string }, db: QueryDb = pool()): Promise<Task | null> {
+  if (!(await canUseBoard(accountId, input.boardId, db))) return null;
+  const r = await db.query<{ id: string }>(
     `insert into cb_tasks (id, account_id, board_id, item_id, title, status, due, hard_due, people, src, fields, github, google, position, notes, attachments)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
        coalesce($14, (select coalesce(max(position), 0) + 1 from cb_tasks where account_id = $2)), $15, $16)
@@ -79,12 +81,12 @@ export async function createTask(accountId: string, input: TaskInput & { title: 
      input.github ? JSON.stringify(input.github) : null, input.google ? JSON.stringify(input.google) : null, input.position ?? null,
      input.notes ?? "", JSON.stringify(input.attachments ?? [])],
   );
-  return getTask(accountId, r.rows[0].id);
+  return getTask(accountId, r.rows[0].id, db);
 }
 
 /** Fields merge (a key set to null is removed). Null when not visible or moved to a board the account isn't on. */
-export async function updateTask(accountId: string, id: string, patch: TaskInput): Promise<Task | null> {
-  if ("boardId" in patch && !(await canUseBoard(accountId, patch.boardId))) return null;
+export async function updateTask(accountId: string, id: string, patch: TaskInput, db: QueryDb = pool()): Promise<Task | null> {
+  if ("boardId" in patch && !(await canUseBoard(accountId, patch.boardId, db))) return null;
   const sets: string[] = [];
   const vals: unknown[] = [accountId, id];
   const set = (col: string, v: unknown, cast = "") => { vals.push(v); sets.push(`${col} = $${vals.length}${cast}`); };
@@ -105,11 +107,11 @@ export async function updateTask(accountId: string, id: string, patch: TaskInput
     vals.push(JSON.stringify(patch.fields));
     sets.push(`fields = jsonb_strip_nulls(t.fields || $${vals.length}::jsonb)`);
   }
-  if (!sets.length) return getTask(accountId, id);
-  const r = await pool().query<{ id: string }>(
+  if (!sets.length) return getTask(accountId, id, db);
+  const r = await db.query<{ id: string }>(
     `update cb_tasks t set ${sets.join(", ")}, updated_at = now() where t.id = $2 and ${VISIBLE} returning t.id`, vals,
   );
-  return r.rows[0] ? getTask(accountId, id) : null;
+  return r.rows[0] ? getTask(accountId, id, db) : null;
 }
 
 export async function deleteTask(accountId: string, id: string): Promise<boolean> {
@@ -127,7 +129,7 @@ export async function scopeAllowed(accountId: string, scope: string): Promise<Sc
   if (scope === "tasks" || scope === "people") return scope;
   const m = /^board:([A-Za-z0-9_-]{6,64})$/.exec(scope);
   if (!m) return null;
-  return (await canUseBoard(accountId, m[1])) ? (scope as Scope) : null;
+  return (await canUseBoard(accountId, m[1], pool())) ? (scope as Scope) : null;
 }
 
 const SCOPE_WHERE = `(c.scope = $2 and (c.scope like 'board:%' or c.account_id = $1))`;
