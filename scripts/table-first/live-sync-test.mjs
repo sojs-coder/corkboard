@@ -152,6 +152,35 @@ try {
   const nativeNote = await one("select id from cork_tables.rows where name='Native note'");
   const liveCard = await row('item','item-before-1');
   await grid({op:'cell',row:liveCard,column:mine,value:'Keep across rollback'});
+  // A source delete (including contact merge) may not cascade native cells,
+  // native links or project shares, and must leave the old source intact.
+  await api('DELETE','/api/items/item-before-1'+q,undefined,409);
+  await api('POST','/api/items'+q,person('protected-old','Protected contact','old@example.test'),201);
+  const protectedOld=await row('item','protected-old');
+  const peopleTable=(await one('select table_id id from cork_tables.rows where id=$1',[protectedOld])).id;
+  await grid({op:'column',table:peopleTable,label:'Native contact context'});
+  const context=(await one("select id from cork_tables.columns where label='Native contact context'")).id;
+  await grid({op:'cell',row:protectedOld,column:context,value:'Important context'});
+  await api('POST','/api/items'+q,person('protected-new','Protected contact','new@example.test'),201);
+  await api('POST','/api/people/merge',{},409);
+  assert.equal((await one("select count(*)::int n from cb_items where id in ('protected-old','protected-new')")).n,2);
+  assert.equal((await one('select value from cork_tables.cells where row_id=$1 and column_id=$2',[protectedOld,context])).value,'Important context');
+  await grid({op:'cell',row:protectedOld,column:context,value:''});
+  await api('POST','/api/people/merge',{});
+  assert.equal((await one("select count(*)::int n from cb_items where id in ('protected-old','protected-new')")).n,1);
+  await grid({op:'link',from:after,to:nativeNote.id});
+  await api('DELETE','/api/items/item-after-01'+q,undefined,409);
+  const cascade=await api('POST','/api/boards',{name:'Cascade fixture'},201);
+  const cascadeId=cascade.id ?? cascade.board.id;
+  await api('POST',`/api/items?board=${cascadeId}`,note('item-cascade-1','Cascade source'),201);
+  const cascadeRow=await row('item','item-cascade-1');
+  await grid({op:'cell',row:cascadeRow,column:mine,value:'Prevent cascade'});
+  await api('DELETE',`/api/boards/${cascadeId}`,undefined,409);
+  assert.equal((await one('select value from cork_tables.cells where row_id=$1 and column_id=$2',[cascadeRow,mine])).value,'Prevent cascade');
+  await api('DELETE',`/api/boards/${board}`,undefined,409);
+  await assert.rejects(db.query('delete from cb_accounts where id=$1',[me]),e=>e.code==='CB001');
+  await parity('destructive writes protect native data');
+
   const pending = new pg.Client({connectionString:url}); await pending.connect();
   try {
     await pending.query("begin; update cb_items set data=data where id='item-after-01'");
