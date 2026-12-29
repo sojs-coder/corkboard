@@ -7,6 +7,11 @@ import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { cleanTaskInput, createTask, updateTask } from './sheets';
 import { afterTaskChange } from './taskHooks';
+import { ensureFeedTables } from './feeds/schema';
+
+// Stored cells plus what data feeds fetched. A feed column only ever holds feed values.
+const CELLS = `(select row_id,column_id,value from cork_tables.all_cells
+  union all select row_id,column_id,value from public.cb_feed_values)`;
 
 const label = z.string().trim().min(1).max(80);
 const id = z.uuid();
@@ -84,8 +89,10 @@ export async function findLinkTargets(account: string, row: string, term: string
 }
 export async function readGrid(account: string, input: z.infer<typeof queryGrid>) {
   const db = pool();
+  await ensureFeedTables();
   if (!(await db.query('select 1 from cork_tables.tables where id=$1 and account_id=$2',[input.table,account])).rowCount) return null;
-  const {rows:columns} = await db.query<{id:string,label:string,slug:string}>(`select c.id,c.label,c.slug from cork_tables.all_columns c join cork_tables.tables t on t.id=c.table_id
+  const {rows:columns} = await db.query<{id:string,label:string,slug:string,feed:boolean}>(`select c.id,c.label,c.slug,
+    exists(select 1 from public.cb_feeds f where f.column_id=c.id) as feed from cork_tables.all_columns c join cork_tables.tables t on t.id=c.table_id
     where c.table_id=$1 and t.account_id=$2 order by position,c.id limit 80`,[input.table,account]);
   const params: string[] = [input.table,account];
   const sql: string[] = [];
@@ -94,7 +101,7 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
     if (f.column !== 'name') {
       if (!columns.some(c=>c.id===f.column)) return null;
       params.push(f.column);
-      expr = `(select value from cork_tables.all_cells where row_id=r.id and column_id=$${params.length})`;
+      expr = `(select value from ${CELLS} v where row_id=r.id and column_id=$${params.length})`;
     }
     if (f.op === 'blank') sql.push(`coalesce(${expr}, '') = ''`);
     else {
@@ -107,7 +114,7 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
   if (input.sortBy !== 'name') {
     if (!columns.some(c=>c.id===input.sortBy)) return null;
     params.push(input.sortBy);
-    sortExpr = `(select value from cork_tables.all_cells where row_id=r.id and column_id=$${params.length})`;
+    sortExpr = `(select value from ${CELLS} v where row_id=r.id and column_id=$${params.length})`;
   }
   params.push(String(input.offset));
   const offsetParam = `$${params.length}::integer`;
@@ -116,7 +123,7 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
     await client.query('begin read only');
     await client.query("set local statement_timeout = '2s'");
     const {rows} = await client.query<{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:TableLink[],imported:boolean}>(`select r.id,r.name,(a.id is not null) as imported,
-      coalesce((select jsonb_object_agg(c.column_id,c.value) from cork_tables.all_cells c where c.row_id=r.id),'{}'::jsonb) as cells,
+      coalesce((select jsonb_object_agg(c.column_id,c.value) from ${CELLS} c where c.row_id=r.id),'{}'::jsonb) as cells,
       coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name)) from cork_tables.project_rows pr join cork_tables.projects p on p.id=pr.project_id join cork_tables.project_members pm on pm.project_id=p.id and pm.account_id=$2 where pr.row_id=r.id),'[]'::jsonb) as projects,
       coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id) from cork_tables.all_links l join cork_tables.rows t on t.id=l.to_row where l.from_row=r.id and (t.account_id=$2 or l.source_kind='task') and ${rowVisible('t','$2')}),'[]'::jsonb) as links
       from cork_tables.rows r left join cork_tables.legacy_rows a on a.id=r.id
@@ -211,6 +218,11 @@ export async function writeGrid(account: string, m: z.infer<typeof mutateGrid>) 
   return result;
 }
 async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typeof mutateGrid>,live:boolean,hooks:(()=>Promise<unknown>)[]) {
+  if (m.op === 'cell') {
+    await ensureFeedTables();
+    // The data feed owns these values.
+    if ((await db.query('select 1 from public.cb_feeds where column_id=$1',[m.column])).rowCount) return;
+  }
   // Imported rows are edited through the app's own write paths, so both views
   // and the Google/GitHub sync hooks see one record.
   if ('row' in m) {
