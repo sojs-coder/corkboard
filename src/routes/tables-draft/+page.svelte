@@ -1,5 +1,6 @@
 <script lang="ts">
   import Shell from '#lib/components/Shell.svelte';
+  import FeedPanel from '#lib/components/FeedPanel.svelte';
   import { send } from '#lib/components/api';
   import { invalidateAll } from '$app/navigation';
   import type { PageProps } from './$types';
@@ -12,7 +13,7 @@
   type OriginalKind = 'column'|'person_fields';
   // Set by the app itself; editing them here would break files, types or sync.
   const fixed = ['kind','file_id','file_name','people','source'];
-  type Grid = {columns:{id:string,label:string,slug:string}[]; rows:{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:Link[],imported:boolean}[]; truncated:boolean};
+  type Grid = {columns:{id:string,label:string,slug:string,feed:boolean}[]; rows:{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:Link[],imported:boolean}[]; truncated:boolean};
   let pageOffset=$state(0), projectOffset=$state(0), originalOffset=$state(0);
   let original=$state<Original>(), originals=$state<Originals>(), originalsKind=$state<OriginalKind>(), detailError=$state('');
   let detailSeq=0;
@@ -81,17 +82,18 @@
     } catch (e) { error = (e as Error).message; return false; }
     finally { busy = false; }
   }
-  function pick(id:string) { void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; appliedFilters = []; descending = false; sortBy = 'name'; error = ''; }
+  function pick(id:string) { feeds=false; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; appliedFilters = []; descending = false; sortBy = 'name'; error = ''; }
   function applyFilters() { pageOffset=0; appliedFilters = filters.map(f=>({...f})); }
   function removeFilter(i:number) { filters = filters.filter((_,n)=>i!==n); applyFilters(); }
   function begin(kind:typeof naming) { naming = kind; label = ''; note = ''; noteProject = ''; }
   // Phones: tables live in the sidebar drawer, filters and sort behind one button.
-  let tools = $state(false);
+  let tools = $state(false), feeds = $state(false);
   const title = $derived(sharedProject ? (data.projects.find(p=>p.id===sharedProject)?.name ?? 'Project') : (data.tables.find(t=>t.id===active)?.label ?? 'Tables'));
   const mobileNav = $derived([
     {label:'Tables', items:[
       ...data.tables.map(t=>({id:t.id, label:t.label, on:!sharedProject && active===t.id, run:()=>pick(t.id)})),
       ...(data.writable ? [{id:'new', label:'+ New table', ghost:true, run:()=>begin('table')}] : []),
+      ...(data.writable && active && !sharedProject ? [{id:'feeds', label:'Data feeds', ghost:true, run:()=>{feeds=true;tools=false;}}] : []),
     ]},
     ...(data.projects.length ? [{label:'Shared with project', items:data.projects.map(p=>({id:p.id, label:p.name, on:sharedProject===p.id, run:()=>void openProject(p.id)}))}] : []),
   ]);
@@ -113,7 +115,8 @@
 <Shell {mobileBar} {mobileNav}>
   <header class="pagehead"><h1>{title}</h1><div class="head-actions">{#if data.writable}<button class="btn" onclick={()=>begin('note')}>+ Quick note</button><button class="btn dark" onclick={()=>begin('table')}>+ New table</button>{:else}<span class="lbl">Read-only preview</span>{/if}</div></header>
   <div class="pagebody">
-    <div class="tools wide"><button class="btn" onclick={()=>inspectOriginals('column')}>Original columns</button><button class="btn" onclick={()=>inspectOriginals('person_fields')}>Original People fields</button></div>
+    <div class="tools wide"><button class="btn" onclick={()=>inspectOriginals('column')}>Original columns</button><button class="btn" onclick={()=>inspectOriginals('person_fields')}>Original People fields</button>{#if data.writable && active && !sharedProject}<button class="btn" aria-expanded={feeds} onclick={()=>feeds=!feeds}>Data feeds</button>{/if}</div>
+    {#if feeds && active && !sharedProject && grid}{#key active}<FeedPanel table={active} tableName={title} columns={grid.columns} issues={data.tables.find(t=>t.id===active)?.slug==='tasks'} changed={refresh} close={()=>feeds=false} />{/key}{/if}
     {#if detailError}<p class="error" role="alert">{detailError}</p>{/if}
     {#if original || originalsKind}
       <section class="original" aria-label="Original data"><header><b>{original ? 'Original row' : originalsKind==='column' ? 'Original columns' : 'Original People fields'}</b> <button class="btn" onclick={closeDetails}>Close</button></header>
@@ -178,10 +181,10 @@
         <div class="tools narrow"><button class="btn" onclick={()=>{tools=false;void inspectOriginals('column');}}>Original columns</button><button class="btn" onclick={()=>{tools=false;void inspectOriginals('person_fields');}}>Original People fields</button></div>
       </div>
       {#if grid}
-        <div class="sheet"><table class="sh grid"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{c.label}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
+        <div class="sheet"><table class="sh grid"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{c.label}{#if c.feed}&nbsp;<span class="lbl">(feed)</span>{/if}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
           <tbody>{#each grid.rows as r (r.id)}<tr>
             <td><input aria-label="Name" readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /></td>
-            {#each grid.columns as c (c.id)}<td><input aria-label={c.label} readonly={!data.writable || (r.imported && fixed.includes(c.slug))} value={r.cells[c.id] ?? ''} onchange={(e)=>change({op:'cell',row:r.id,column:c.id,value:e.currentTarget.value})} /></td>{/each}
+            {#each grid.columns as c (c.id)}<td><input aria-label={c.label} readonly={!data.writable || c.feed || (r.imported && fixed.includes(c.slug))} value={r.cells[c.id] ?? ''} onchange={(e)=>change({op:'cell',row:r.id,column:c.id,value:e.currentTarget.value})} /></td>{/each}
             <td>{#each r.projects as p (p.id)}<div>{p.name} {#if data.writable && !r.imported}<button class="btn" disabled={busy} aria-label={`Remove from ${p.name}`} onclick={()=>change({op:'unshare',row:r.id,project:p.id})}>×</button>{/if}</div>{/each}
               {#if data.writable && !r.imported}{#if projectRow === r.id}
                 <form onsubmit={async(e)=>{e.preventDefault();if(await change({op:'project',row:r.id,project})) projectRow='';}}>
