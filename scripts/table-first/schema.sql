@@ -152,7 +152,8 @@ create view cork_read.rows with (security_barrier = true) as
   select r.id, r.table_id, t.label as table_name, r.name, r.created_at, r.updated_at
   from cork_tables.rows r join cork_tables.tables t on t.id = r.table_id
   join cork_tables.readers reader on reader.role_name = session_user
-  where (r.account_id = reader.account_id or exists (
+  where exists (select 1 from cork_tables.release_state where singleton and mode<>'disabled')
+    and (r.account_id = reader.account_id or exists (
     select 1 from cork_tables.project_rows pr join cork_tables.project_members pm using (project_id)
     where pr.row_id = r.id and pm.account_id = reader.account_id
   )) and (not exists (select 1 from cork_tables.legacy_rows a where a.id=r.id)
@@ -166,7 +167,8 @@ create view cork_read.cells with (security_barrier = true) as
 create view cork_read.projects with (security_barrier = true) as
   select p.id, p.name from cork_tables.projects p
     join cork_tables.project_members pm on pm.project_id = p.id
-    join cork_tables.readers reader on reader.role_name = session_user and reader.account_id = pm.account_id;
+    join cork_tables.readers reader on reader.role_name = session_user and reader.account_id = pm.account_id
+    where exists (select 1 from cork_tables.release_state where singleton and mode<>'disabled');
 create view cork_read.project_rows with (security_barrier = true) as
   select pr.project_id, pr.row_id from cork_tables.project_rows pr
     join cork_read.projects p on p.id = pr.project_id join cork_read.rows r on r.id = pr.row_id;
