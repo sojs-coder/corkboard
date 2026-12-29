@@ -59,6 +59,8 @@ export async function revokeSession(token: string | undefined) {
 }
 
 export async function revokeAllSessions(accountId: string) {
+  // A code already mailed mustn't start a new session. The send limits stay.
+  await pool().query("update cb_login_codes set code_hash = '' where account_id = $1", [accountId]);
   await pool().query("update cb_sessions set revoked_at = now() where account_id = $1 and revoked_at is null", [accountId]);
 }
 
