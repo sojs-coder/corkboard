@@ -1,4 +1,4 @@
-import { draftTablesReady, tableDraftEnabled, tableCatalog, readGrid, writeGrid, queryGrid, mutateGrid, projectQuery, linkSearch, gridProjects, readProjectGrid, findLinkTargets } from "../accounts/tables";
+import { draftTablesReady, tableDraftWritable, readOriginal, listOriginals, originalQuery, originalsQuery, tableDraftEnabled, tableCatalog, readGrid, writeGrid, queryGrid, mutateGrid, projectQuery, linkSearch, gridProjects, readProjectGrid, findLinkTargets } from "../accounts/tables";
 import { z } from "zod";
 import type { CallToolResult, McpServer } from "@modelcontextprotocol/server";
 import { DATA_NOTICE, fail, guarded, ok, READ, type BoardScope } from "./server";
@@ -85,9 +85,9 @@ export function registerAccountTools(server: McpServer, me: string, scope: Board
     tool("read_project_rows", {
       title:"Read project rows", description:`Read rows explicitly shared with a project the account can open. ${DATA_NOTICE}`,
       inputSchema:projectQuery, annotations:{title:"Read project rows",...READ},
-    }, ({project}) => guarded(async () => {
+    }, ({project,offset}) => guarded(async () => {
       if (!(await draftTablesReady())) return fail("The table draft is not installed.");
-      const results=await readProjectGrid(me,project);
+      const results=await readProjectGrid(me,project,offset);
       return results ? ok("Project rows",results) : fail("That project is not available.");
     }));
     tool("find_table_link_targets", {
@@ -97,14 +97,31 @@ export function registerAccountTools(server: McpServer, me: string, scope: Board
       if (!(await draftTablesReady())) return fail("The table draft is not installed.");
       return ok("Matching rows",{rows:await findLinkTargets(me,row,term)});
     }));
-    tool("edit_data_table", {
-      title: "Edit a data table", description: "Create a table or column, add or rename a row, edit a cell, link two owned rows, create a Quick note or manage a row’s Project link. Sharing or unsharing in a Project requires the user’s explicit request for that Project and row.",
-      inputSchema:z.object({change:mutateGrid}), annotations:{title:"Edit a data table",...W},
-    }, ({change}) => guarded(async () => {
+    tool("read_imported_row", {
+      title:"Read original row", description:`Read the preserved source fields and existing download links for an imported row the account can open. ${DATA_NOTICE}`,
+      inputSchema:originalQuery, annotations:{title:"Read original row",...READ},
+    }, ({row}) => guarded(async () => {
       if (!(await draftTablesReady())) return fail("The table draft is not installed.");
-      const edited = await writeGrid(me,change);
-      return edited ? ok("Saved",edited) : fail("That name is already in use, or the row or table is not available.");
+      const detail=await readOriginal(me,row);
+      return detail ? ok("Original row",detail) : fail("That original row is not available.");
     }));
+    tool("list_imported_fields", {
+      title:"List original fields", description:`Page through original column definitions or the account's own People values. ${DATA_NOTICE}`,
+      inputSchema:originalsQuery, annotations:{title:"List original fields",...READ},
+    }, (input) => guarded(async () => {
+      if (!(await draftTablesReady())) return fail("The table draft is not installed.");
+      return ok("Original fields",await listOriginals(me,input));
+    }));
+    if (tableDraftWritable()) {
+      tool("edit_data_table", {
+        title: "Edit a data table", description: "Create a table or column, add or rename a row, edit a cell, link two owned rows, create a Quick note or manage a row’s Project link. Sharing or unsharing in a Project requires the user’s explicit request for that Project and row.",
+        inputSchema:z.object({change:mutateGrid}), annotations:{title:"Edit a data table",...W},
+      }, ({change}) => guarded(async () => {
+        if (!(await draftTablesReady())) return fail("The table draft is not installed.");
+        const edited = await writeGrid(me,change);
+        return edited ? ok("Saved",edited) : fail("That name is already in use, or the row or table is not available.");
+      }));
+    }
   }
 
   // ---------- boards ----------
