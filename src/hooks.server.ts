@@ -3,6 +3,7 @@ import { accountsConfig } from "#lib/accounts/config";
 import { ensureAccounts } from "#lib/accounts/setup";
 import { startGoogleSync } from "#lib/google/tasks";
 import { startGithubSync } from "#lib/accounts/github";
+import { startFeedSync } from "#lib/accounts/feeds";
 
 // Accounts: create or upgrade the tables and hand the old shared board to
 // the owner before the first request. A failure here isn't fatal: accounts
@@ -15,6 +16,7 @@ export const init: ServerInit = async () => {
   if (process.env.GOOGLE_SYNC !== "off") {
     startGoogleSync();
     startGithubSync();
+    startFeedSync();
   }
   try {
     await ensureAccounts();
