@@ -27,7 +27,7 @@ The app, MCP and the Google Tasks and GitHub sync jobs keep writing their own ta
 
 ### Emergency disable and reactivation
 
-Run `rollback.sql` as the application database role. It disables the table feature and the projection work in the database without taking DDL locks on the source; no redeploy is required. It waits briefly for in-flight table mutations. If that lock times out, the disable has not happened; drain the remaining table requests and retry. Check that the table API returns 404 and that old screens and writes still work. Set both environment flags off at the next safe deploy. Do not drop either schema.
+Run `rollback.sql` as the application database role. It disables the table feature and the projection work in the database without taking DDL locks on the source; no redeploy is required. It waits briefly for in-flight table mutations. If that lock times out, the disable has not happened; verify the database state is not disabled, then drain or cancel the blocking table edit and retry. Confirm `cork_tables.release_state.mode` is `disabled`. Check that the table API returns 404 and that old screens and writes still work. Set both environment flags off at the next safe deploy. Do not drop either schema.
 
 Legacy writes and edits already written back to legacy records stay live. Native rows, links and cells remain in the disabled schema, not in old screens. To reactivate, rehearse `cutover.mjs --resume --rehearse`, then run `cutover.mjs --resume` in the same maintenance window. It refreshes legacy projections under the source write freeze and keeps native IDs. It stops if a deleted source row has native cells or links, or an imported record changed owner or table type. Those cases need reviewed recovery, not automatic remapping. A failed resume leaves the feature disabled.
 
@@ -38,3 +38,5 @@ The source triggers project their own record. Task-to-item links and legacy cust
 The initial gate checks all imported data before enabling features. After activation, run `parity.sql` inside a transaction with `set local corkboard.parity_scope='live'` so native cells, records and project shares don't count as migration drift. A trigger error aborts the source write that caused it; disable first if production writes start failing, then investigate.
 
 `live-sync-test.mjs` checks concurrent mixed writers, two contact edits, native additions in live parity, database-side disable while a source write is in progress, and reactivation without changing native IDs.
+
+Source deletes and merges stop with a conflict if they would discard a table-only cell or link. Project deletion is blocked if it would discard a native share. Account deletion is blocked if it would discard native table data. Do not work around these guards by dropping projection rows or disabling triggers. Leave the raw SQL reader roles unprovisioned for this rollout.
