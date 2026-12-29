@@ -25,8 +25,16 @@ The app, MCP and the Google Tasks and GitHub sync jobs keep writing their own ta
 3. Run it again without `--rehearse`. One transaction locks the source tables (writes wait, reads continue), copies, installs the triggers, runs `parity.sql` and commits only if every check passes.
 4. Set `CORKBOARD_TABLES_DRAFT=on` and `CORKBOARD_TABLES_WRITE=on`, redeploy, then check health, access and parity.
 
-Rollback: run `rollback.sql` (drops the triggers) and turn both flags off. No write is lost and nothing needs a restore. Rows that exist only in the table view (added rows, Quick notes, user columns) stay in `cork_tables` and are not shown by the old screens. Before a second cutover, export those rows and remove the `cork_tables` and `cork_read` schemas.
+### Emergency disable and reactivation
 
-A trigger error aborts the write that caused it. If writes start failing after cutover, roll back first and investigate after.
+Run `rollback.sql` as the application database role. It disables the table feature and the projection work in the database without taking DDL locks on the source; no redeploy is required. It waits briefly for in-flight table mutations. If that lock times out, the disable has not happened; drain the remaining table requests and retry. Check that the table API returns 404 and that old screens and writes still work. Set both environment flags off at the next safe deploy. Do not drop either schema.
 
-`live-sync-test.mjs` runs the real app against a disposable database and checks full parity after cutover, app writes, table edits, deletes, account removal and concurrent writes, then checks rollback.
+Legacy writes and edits already written back to legacy records stay live. Native rows, links and cells remain in the disabled schema, not in old screens. To reactivate, rehearse `cutover.mjs --resume --rehearse`, then run `cutover.mjs --resume` in the same maintenance window. It refreshes legacy projections under the source write freeze and keeps native IDs. It stops if a deleted source row has native cells or links, or an imported record changed owner or table type. Those cases need reviewed recovery, not automatic remapping. A failed resume leaves the feature disabled.
+
+### Locks and checks
+
+The source triggers project their own record. Task-to-item links and legacy custom column values derive from one MVCC snapshot of the committed projections; updating a column does not lock its cards. The app creates owners before adding cards and does not support transferring a populated project to a different owner. The guard refuses that change while table sync is live.
+
+The initial gate checks all imported data before enabling features. After activation, run `parity.sql` inside a transaction with `set local corkboard.parity_scope='live'` so native cells, records and project shares don't count as migration drift. A trigger error aborts the source write that caused it; disable first if production writes start failing, then investigate.
+
+`live-sync-test.mjs` checks concurrent mixed writers, two contact edits, native additions in live parity, database-side disable while a source write is in progress, and reactivation without changing native IDs.
