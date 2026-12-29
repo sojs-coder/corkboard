@@ -85,6 +85,16 @@
   function applyFilters() { pageOffset=0; appliedFilters = filters.map(f=>({...f})); }
   function removeFilter(i:number) { filters = filters.filter((_,n)=>i!==n); applyFilters(); }
   function begin(kind:typeof naming) { naming = kind; label = ''; note = ''; noteProject = ''; }
+  // Phones: tables live in the sidebar drawer, filters and sort behind one button.
+  let tools = $state(false);
+  const title = $derived(sharedProject ? (data.projects.find(p=>p.id===sharedProject)?.name ?? 'Project') : (data.tables.find(t=>t.id===active)?.label ?? 'Tables'));
+  const mobileNav = $derived([
+    {label:'Tables', items:[
+      ...data.tables.map(t=>({id:t.id, label:t.label, on:!sharedProject && active===t.id, run:()=>pick(t.id)})),
+      ...(data.writable ? [{id:'new', label:'+ New table', ghost:true, run:()=>begin('table')}] : []),
+    ]},
+    ...(data.projects.length ? [{label:'Shared with project', items:data.projects.map(p=>({id:p.id, label:p.name, on:sharedProject===p.id, run:()=>void openProject(p.id)}))}] : []),
+  ]);
   async function commit() {
     if (naming === 'note' && note.trim()) {
       if (await change({op:'quick_note',name:note.trim().split('\n')[0].slice(0,70),note,project:noteProject||undefined})) begin(null);
@@ -95,10 +105,15 @@
     if (await change(fields)) begin(null);
   }
 </script>
-<Shell>
-  <header class="pagehead"><h1>{sharedProject ? (data.projects.find(p=>p.id===sharedProject)?.name ?? 'Project') : (data.tables.find(t=>t.id===active)?.label ?? 'Tables')}</h1><div class="head-actions">{#if data.writable}<button class="btn" onclick={()=>begin('note')}>+ Quick note</button><button class="btn dark" onclick={()=>begin('table')}>+ New table</button>{:else}<span class="lbl">Read-only preview</span>{/if}</div></header>
+{#snippet mobileBar()}
+  <h1 class="mtitle">{title}</h1>
+  {#if data.writable}<button class="mbtn" onclick={()=>begin('note')}>+ Note</button>{:else}<span class="lbl">Read-only</span>{/if}
+  {#if !sharedProject && active}<button class="mbtn" class:on={tools} aria-expanded={tools} aria-controls="table-tools" onclick={()=>tools=!tools}>Filter{appliedFilters.length ? ` (${appliedFilters.length})` : ''}</button>{/if}
+{/snippet}
+<Shell {mobileBar} {mobileNav}>
+  <header class="pagehead"><h1>{title}</h1><div class="head-actions">{#if data.writable}<button class="btn" onclick={()=>begin('note')}>+ Quick note</button><button class="btn dark" onclick={()=>begin('table')}>+ New table</button>{:else}<span class="lbl">Read-only preview</span>{/if}</div></header>
   <div class="pagebody">
-    <div class="tools"><button class="btn" onclick={()=>inspectOriginals('column')}>Original columns</button><button class="btn" onclick={()=>inspectOriginals('person_fields')}>Original People fields</button></div>
+    <div class="tools wide"><button class="btn" onclick={()=>inspectOriginals('column')}>Original columns</button><button class="btn" onclick={()=>inspectOriginals('person_fields')}>Original People fields</button></div>
     {#if detailError}<p class="error" role="alert">{detailError}</p>{/if}
     {#if original || originalsKind}
       <section class="original" aria-label="Original data"><header><b>{original ? 'Original row' : originalsKind==='column' ? 'Original columns' : 'Original People fields'}</b> <button class="btn" onclick={closeDetails}>Close</button></header>
@@ -116,9 +131,9 @@
       {:else if !detailError}<p role="status">Loading originals</p>{/if}
       </section>
     {/if}
-    {#if data.tables.length}<div class="tabs" aria-label="Tables">{#each data.tables as t (t.id)}<button class="btn" class:dark={active===t.id} onclick={()=>pick(t.id)}>{t.label}</button>{/each}</div>{/if}
-    {#if data.projects.length}<div class="tools">
-      <label class="select"><select aria-label="Project view" value={sharedProject} onchange={(e)=>openProject(e.currentTarget.value)}><option value="">My tables</option>{#each data.projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+    {#if data.tables.length}<div class="tabs wide" aria-label="Tables">{#each data.tables as t (t.id)}<button class="btn" class:dark={active===t.id} onclick={()=>pick(t.id)}>{t.label}</button>{/each}</div>{/if}
+    {#if data.projects.length}<div class="tools" class:wide={!sharedProject}>
+      <label class="select wide"><select aria-label="Project view" value={sharedProject} onchange={(e)=>openProject(e.currentTarget.value)}><option value="">My tables</option>{#each data.projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
       {#if sharedProject}<span class="lbl">Rows shared with this project</span>{/if}
     </div>{/if}
     {#if naming}<form class="tools" onsubmit={(e)=>{e.preventDefault();void commit();}}>
@@ -136,7 +151,7 @@
       {#if projectError}<p class="error" role="alert">{projectError}</p>
       {:else if projectResult}
         {#if projectResult.rows.length}
-          <div class="sheet"><table class="sh"><thead><tr><th>Name</th><th>Fields</th></tr></thead>
+          <div class="sheet"><table class="sh shared"><thead><tr><th>Name</th><th>Fields</th></tr></thead>
           <tbody>{#each projectResult.rows as r (r.id)}<tr><td>{r.name}</td><td>
             {#each r.fields as f}<div class="shared-field"><b>{f.label}</b>: {f.value}</div>{/each}
             {#each r.links as l (l.id)}<div class="linked-row">Linked to {l.name}{l.color ? ` (${l.color})` : ''}</div>{/each}
@@ -146,7 +161,7 @@
         {:else}<p class="tools">No rows are shared with this project yet.</p>{/if}
       {:else}<p class="tools" role="status">Loading project</p>{/if}
     {:else if active}
-      <div class="bar">
+      <div class="bar" class:open={tools} id="table-tools">
         <div class="tools"><b>Filters</b><button class="btn" title="Raw SQL is not enabled in this draft" disabled>Edit SQL</button><button class="btn" onclick={()=>filters=[...filters,blank()]} disabled={filters.length>=8}>+ Filter</button>
           <label class="select"><select aria-label="Sort field" bind:value={sortBy} onchange={()=>{pageOffset=0;}}><option value="name">Sort by name</option>{#each grid?.columns ?? [] as c (c.id)}<option value={c.id}>{c.label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
           <label class="select"><select aria-label="Sort direction" bind:value={descending} onchange={()=>{pageOffset=0;}}><option value={false}>A to Z</option><option value={true}>Z to A</option></select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
@@ -160,9 +175,10 @@
             <button class="btn">Apply</button><button type="button" class="btn" aria-label="Remove filter" onclick={()=>removeFilter(i)}>×</button>
           </form>
         {/each}
+        <div class="tools narrow"><button class="btn" onclick={()=>{tools=false;void inspectOriginals('column');}}>Original columns</button><button class="btn" onclick={()=>{tools=false;void inspectOriginals('person_fields');}}>Original People fields</button></div>
       </div>
       {#if grid}
-        <div class="sheet"><table class="sh"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{c.label}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
+        <div class="sheet"><table class="sh grid"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{c.label}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
           <tbody>{#each grid.rows as r (r.id)}<tr>
             <td><input aria-label="Name" readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /></td>
             {#each grid.columns as c (c.id)}<td><input aria-label={c.label} readonly={!data.writable || (r.imported && fixed.includes(c.slug))} value={r.cells[c.id] ?? ''} onchange={(e)=>change({op:'cell',row:r.id,column:c.id,value:e.currentTarget.value})} /></td>{/each}
@@ -179,10 +195,10 @@
                 {#if linkError}<p role="alert">{linkError}</p>{/if}
                 {#if targets}{#each targets as target (target.id)}<button class="btn" disabled={busy} onclick={async()=>{if(await change({op:'link',from:r.id,to:target.id})) startLink('');}}>{target.name} · {target.table}</button>{:else}<p>No matching rows.</p>{/each}{/if}
               {:else}<button class="btn" onclick={()=>startLink(r.id)}>+ Link</button>{/if}{/if}
-            </td><td>{#if r.imported}<button class="btn" onclick={()=>inspectOriginal(r.id)}>Original and attachments</button>{/if}</td>
+            </td><td>{#if r.imported}<button class="btn" aria-label="Original and attachments" onclick={()=>inspectOriginal(r.id)}>Original <span class="wide-text">and attachments</span></button>{/if}</td>
           </tr>{/each}</tbody>
         </table></div>
-        <div class="tools">{#if data.writable}<button class="btn" onclick={()=>begin('row')}>+ Row</button>{/if}<span class="lbl">{grid.rows.length ? `${pageOffset+1} to ${pageOffset+grid.rows.length}` : 'No rows'}</span>{#if pageOffset>0}<button class="btn" onclick={()=>pageOffset-=200}>Previous</button>{/if}{#if grid.truncated}<button class="btn" onclick={()=>pageOffset+=200}>Next</button>{/if}</div>
+        <div class="tools foot">{#if data.writable}<button class="btn" onclick={()=>begin('row')}>+ Row</button>{/if}<span class="lbl">{grid.rows.length ? `${pageOffset+1} to ${pageOffset+grid.rows.length}` : 'No rows'}</span>{#if pageOffset>0}<button class="btn" onclick={()=>pageOffset-=200}>Previous</button>{/if}{#if grid.truncated}<button class="btn" onclick={()=>pageOffset+=200}>Next</button>{/if}</div>
       {:else}<p class="tools" role="status">Loading table</p>{/if}
     {:else}<p class="tools">Create a table to start.</p>{/if}
   </div>
@@ -203,5 +219,42 @@
   .original pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:36vh; overflow:auto; }
   .shared-field { white-space:pre-wrap; overflow-wrap:anywhere; }
   .sheet input:focus { border-color:var(--rule); background:#fff; }
-  @media (max-width:720px) { input,select { font-size:16px; } .btn,select {min-height:40px} .tools,.tabs {padding-left:12px;padding-right:12px} }
+  .mtitle, .mbtn, .narrow { display:none; }
+  @media (max-width:720px) {
+    .pagehead, .wide, .wide-text, .bar:not(.open) { display:none; }
+    .narrow { display:flex; }
+    .mtitle { display:block; flex:1; min-width:0; margin:0 4px 0 0; font-size:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .mbtn { display:inline-block; flex:none; min-height:32px; padding:0 10px; font:12px var(--mono); border:1px solid var(--rule); border-radius:6px; background:none; color:var(--ink); }
+    .mbtn.on { background:var(--ink); border-color:var(--ink); color:#fff; }
+    .pagebody { display:flex; flex-direction:column; overflow-x:hidden; }
+    .pagebody > * { flex:none; min-width:0; }
+    /* The grid is the only thing that scrolls sideways. */
+    .pagebody > .sheet { flex:1 1 0; min-height:220px; overscroll-behavior:contain; }
+    .tools { gap:6px; padding:4px 10px; }
+    .tools > form, .tools > label { max-width:100%; min-width:0; }
+    .select { max-width:100%; min-width:0; }
+    input,select { font-size:14px; min-width:0; max-width:100%; min-height:32px; }
+    .btn,select { min-height:32px; }
+    .btn { padding:2px 9px; }
+    .bar { padding:2px 0; }
+    .original { margin:6px 10px; max-height:55%; overflow:auto; }
+    .sh th { padding:5px 8px; }
+    .sh td { padding:2px 8px; vertical-align:middle; }
+    .grid td { white-space:nowrap; height:36px; }
+    .grid tr > :first-child { max-width:148px; }
+    .sheet input { min-width:96px; min-height:30px; padding:0; border:0; text-overflow:ellipsis; }
+    .sheet td:first-child input { min-width:0; width:132px; font-weight:600; }
+    .grid td > div { display:inline; margin-right:6px; }
+    .grid td > form { white-space:normal; min-width:200px; }
+    .sheet .btn { min-height:28px; min-width:28px; padding:0 8px; border-color:var(--rule); white-space:nowrap; }
+    textarea { width:100%; box-sizing:border-box; }
+    .tools > label:has(textarea) { width:100%; }
+    .shared { table-layout:fixed; }
+    .shared tr > :first-child { width:42%; max-width:none; overflow-wrap:anywhere; }
+    .shared td { padding-top:6px; padding-bottom:6px; font-size:13px; }
+    .shared .shared-field { display:block; margin:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .linked-row { display:inline-block; max-width:160px; margin-right:6px; overflow:hidden; text-overflow:ellipsis; vertical-align:middle; }
+    .shared-field { font-size:13px; }
+    .foot { border-top:1px solid var(--rule); padding-bottom:calc(4px + env(safe-area-inset-bottom)); }
+  }
 </style>
