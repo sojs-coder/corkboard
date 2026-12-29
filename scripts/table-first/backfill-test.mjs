@@ -49,14 +49,14 @@ try {
   const imported = await db.query('select id,name,account_id from cork_tables.rows order by account_id,name');
   assert.equal(imported.rowCount,5);
   assert.deepEqual(imported.rows.map(r=>r.name),['Alex','Email Alex','Photo','Alex','Private task']);
-  const vals = (await db.query('select value from cork_tables.cells order by value')).rows.map(r=>r.value);
+  const vals = (await db.query('select value from cork_tables.all_cells order by value')).rows.map(r=>r.value);
   for (const value of ['met at demo','file-fixture-a','alex@example.test','another-alex@example.test','2027-01-03','doing','["high", true]']) assert.ok(vals.includes(value),value);
   assert.ok(!vals.includes('do not share'));
   const scalar = async (q)=>(await db.query(q)).rows[0].n;
   assert.equal(await scalar('select count(*)::int as n from cork_tables.project_rows'),4);
-  assert.equal(await scalar("select count(*)::int as n from cork_tables.links where color='green'"),1);
-  assert.equal(await scalar("select count(*)::int as n from cork_tables.links where source_kind='board'"),3);
-  assert.equal(await scalar("select count(*)::int as n from cork_tables.links where color is null"),1);
+  assert.equal(await scalar("select count(*)::int as n from cork_tables.all_links where color='green'"),1);
+  assert.equal(await scalar("select count(*)::int as n from cork_tables.all_links where source_kind='board'"),3);
+  assert.equal(await scalar("select count(*)::int as n from cork_tables.all_links where color is null"),1);
   assert.equal(await scalar('select count(*)::int as n from cork_tables.legacy_file_refs'),2);
   assert.equal(await scalar("select count(*)::int as n from cork_tables.legacy_access where account_id='b' and project_id='fixture-alpha'"),3);
   await db.query("begin; delete from cork_tables.links where source_id='linkB'");
