@@ -179,7 +179,11 @@ async function writeImported(db:PoolClient, account: string, source: Source, m: 
     return source.family==='task' ? task({fields:{[custom.id]:m.value || null}}) : item({f:{[custom.id]:m.value || null}});
   }
   if (column.position===0) {
-    // A column the user added in this view: it lives only in the table model.
+    // A blank clears a native cell, including its dependency on the source.
+    if (m.value==='') {
+      await db.query('delete from cork_tables.cells where row_id=$1 and column_id=$2',[source.id,m.column]);
+      return done;
+    }
     await db.query(`insert into cork_tables.cells(row_id,column_id,table_id,value) select r.id,$2,r.table_id,$3 from cork_tables.rows r where r.id=$1
       on conflict (row_id,column_id) do update set value=excluded.value`,[source.id,m.column,m.value]);
     return done;
@@ -198,7 +202,8 @@ export async function writeGrid(account: string, m: z.infer<typeof mutateGrid>) 
   try {
     await db.query('begin');
     const state=(await db.query<{mode:string}>("select mode from cork_tables.release_state where singleton and mode<>'disabled' for share")).rows[0];
-    if (state) result=await writeGridInTransaction(db,account,m,state.mode==='live',hooks);
+    if (state && (await db.query('select 1 from public.cb_accounts where id=$1 for key share',[account])).rowCount)
+      result=await writeGridInTransaction(db,account,m,state.mode==='live',hooks);
     await db.query('commit');
   } catch (err) { await db.query('rollback'); throw err; }
   finally { db.release(); }
