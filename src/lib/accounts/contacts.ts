@@ -1,3 +1,4 @@
+import type { PoolClient } from "pg";
 import type { Contact, Item } from "../types";
 import { contactKey, mergeContacts } from "../contacts";
 import { pool } from "./db";
@@ -78,8 +79,8 @@ export async function duplicateCount(accountId: string): Promise<number> {
  * card stays, details merged (all emails kept), strings and references moved
  * to it, the others deleted. Returns how many cards were removed.
  */
-export async function mergeDuplicates(accountId: string, only: { board?: string; keys?: string[] } = {}): Promise<number> {
-  const r = await pool().query<{ board_id: string; data: Item }>(
+export async function mergeDuplicates(accountId: string, only: { board?: string; keys?: string[] } = {}, within?: PoolClient): Promise<number> {
+  const r = await (within ?? pool()).query<{ board_id: string; data: Item }>(
     `select i.board_id, i.data ${MINE} and btrim(coalesce(i.data->>'text', '')) <> ''
        and ($2::text is null or i.board_id = $2) and ($3::text[] is null or ${KEY} = any($3)) order by i.updated_at desc`,
     [accountId, only.board ?? null, only.keys ?? null]);
@@ -91,9 +92,10 @@ export async function mergeDuplicates(accountId: string, only: { board?: string;
     g.items.push(x.data);
   }
   let removed = 0;
-  const client = await pool().connect();
+  // Given a transaction, the caller begins, commits and rolls back.
+  const client = within ?? await pool().connect();
   try {
-    await client.query("begin");
+    if (!within) await client.query("begin");
     for (const { board, items } of groups.values()) {
       if (items.length < 2) continue;
       const [keep, ...rest] = items;
@@ -113,12 +115,12 @@ export async function mergeDuplicates(accountId: string, only: { board?: string;
       await client.query(`delete from cb_items where board_id = $1 and id = any($2)`, [board, gone]);
       removed += gone.length;
     }
-    await client.query("commit");
+    if (!within) await client.query("commit");
   } catch (e) {
-    await client.query("rollback");
+    if (!within) await client.query("rollback");
     throw e;
   } finally {
-    client.release();
+    if (!within) client.release();
   }
   return removed;
 }
@@ -172,6 +174,8 @@ export async function mergePeople(accountId: string, names: string[], keep: stri
       await client.query(`update cb_items i set data = jsonb_set(i.data, array['f', $3], to_jsonb($4::text)) from cb_board_members m
         where m.board_id = i.board_id and m.account_id = $1 and ${norm("i.data->'f'->>$3")} = any($2) and ($5::text is null or i.board_id = $5)`, [accountId, keys, id, name, on]);
     }
+    // Same transaction: if a copy can't be removed, nothing above is kept either.
+    await mergeDuplicates(accountId, { board, keys: [contactKey(name)] }, client);
     await client.query("commit");
   } catch (e) {
     await client.query("rollback");
@@ -179,6 +183,5 @@ export async function mergePeople(accountId: string, names: string[], keep: stri
   } finally {
     client.release();
   }
-  await mergeDuplicates(accountId, { board, keys: [contactKey(name)] });
   return true;
 }
