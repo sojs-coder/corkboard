@@ -12,3 +12,5 @@ Every table column has a type: text, number, currency, date, select, multi-selec
 ## Evidence
 
 `node --test test/columnTypes.test.mjs test/cellText.test.mjs test/feeds.test.mjs test/feeds-sync.test.mjs`, svelte-check and build pass. Editing, sorting, filtering and the dialogs were run at 390px against local PostgreSQL after the cutover script.
+
+- Filters and sort are chips in one row (scrolls sideways on a phone). Tapping a chip or + Filter opens a small dialog.
