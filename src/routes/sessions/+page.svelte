@@ -5,6 +5,9 @@
   import { groupOf, type SessionGroup } from "#lib/codeSessions";
   import type { SessionRow } from "#lib/accounts/sessions";
   import type { PageProps } from "./$types";
+  import { page } from "$app/state";
+  // With tables installed a board is called a project.
+  const noun = $derived(page.data.hasTables ? "project" : "board");
 
   let { data }: PageProps = $props();
 
@@ -118,7 +121,7 @@
     {/each}
 
     <h2 class="lbl">Routines</h2>
-    <p class="hint-r">Optional. Link a board to a Claude Code routine with an API trigger, and ▶ Start on that board's GitHub-issue tasks opens a cloud session on the issue. Paste the routine's fire URL and token; leave a board blank to skip it. Prompt is added to every run from that board, and a task's Description is added to its own run.</p>
+    <p class="hint-r">Optional. Link a {noun} to a Claude Code routine with an API trigger, and ▶ Start on that {noun}'s GitHub-issue tasks opens a cloud session on the issue. Paste the routine's fire URL and token; leave a {noun} blank to skip it. Prompt is added to every run from that {noun}, and a task's Description is added to its own run.</p>
     <table class="routines">
       <thead><tr><th>Board</th><th>Repo</th><th>Fire URL</th><th>Prompt</th><th>Token</th><th></th></tr></thead>
       <tbody>

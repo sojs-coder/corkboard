@@ -7,6 +7,7 @@ import { accountsReady } from "#lib/accounts/db";
 import { itemRefs } from "#lib/accounts/itemRefs";
 import { listColumns, listTasks } from "#lib/accounts/sheets";
 import { liftAllTodos, todoTies } from "#lib/accounts/todos";
+import { draftTablesReady } from "#lib/accounts/tables";
 
 /** Every task the account can see, the Tasks sheet's columns, and what its pickers offer. */
 export const load: PageServerLoad = async ({ cookies }) => {
@@ -17,6 +18,7 @@ export const load: PageServerLoad = async ({ cookies }) => {
   if (!account) redirect(307, "/login");
   // Every to-do card's lines become tasks first, so this is the one list of them all.
   await liftAllTodos(account.id);
+  if (await draftTablesReady()) redirect(307, "/tables?table=tasks");
   const [tasks, columns, people, items, ties] = await Promise.all([
     listTasks(account.id),
     listColumns(account.id, "tasks"),

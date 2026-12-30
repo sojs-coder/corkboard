@@ -6,6 +6,7 @@ import { duplicateCount, people } from "#lib/accounts/contacts";
 import { accountsReady } from "#lib/accounts/db";
 import { itemRefs } from "#lib/accounts/itemRefs";
 import { listColumns, listTasks, peopleFields } from "#lib/accounts/sheets";
+import { draftTablesReady } from "#lib/accounts/tables";
 
 /** Everyone on the account's boards, one row per person, with the People sheet's own columns. */
 export const load: PageServerLoad = async () => {
@@ -14,6 +15,7 @@ export const load: PageServerLoad = async () => {
   if (cfg.mode !== "on" || !(await accountsReady())) return { unavailable: true as const };
   const account = await currentAccount();
   if (!account) redirect(307, "/login");
+  if (await draftTablesReady()) redirect(307, "/tables?table=people");
   const [list, columns, fields, tasks, items, dupes] = await Promise.all([
     people(account.id),
     listColumns(account.id, "people"),

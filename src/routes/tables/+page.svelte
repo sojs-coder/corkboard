@@ -2,7 +2,7 @@
   import Shell from '#lib/components/Shell.svelte';
   import FeedPanel from '#lib/components/FeedPanel.svelte';
   import { send, newId } from '#lib/components/api';
-  import { invalidateAll, replaceState } from '$app/navigation';
+  import { goto, invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import { untrack } from 'svelte';
   import RowDialog from '#lib/components/RowDialog.svelte';
@@ -78,13 +78,14 @@
   }
   const blank = ():Filter => ({column:'name',op:'contains',value:''});
   // ?table= and ?project= are the address of a view.
-  let scope = $state(''), pins = $state(false), opened = $state<string>(), picked = $state<string[]>([]), keep = $state(''), filePicker = $state<HTMLInputElement>();
+  let scope = $state(''), pins = $state(false), opened = $state<string>(), picked = $state<string[]>([]), keep = $state(''), only = $state(''), filePicker = $state<HTMLInputElement>();
   $effect(() => {
-    const wanted = page.url.searchParams.get('table'), project = page.url.searchParams.get('project') ?? '';
+    const wanted = page.url.searchParams.get('table'), project = page.url.searchParams.get('project') ?? '', row = page.url.searchParams.get('row') ?? '';
     untrack(() => {
       const table = data.tables.find(t=>t.slug===wanted) ?? data.tables.find(t=>t.id===active) ?? data.tables.find(t=>t.slug==='tasks') ?? data.tables[0];
       const next = data.projects.some(p=>p.id===project) ? project : '';
-      if (table && (table.id!==active || next!==scope)) { scope = next; pick(table.id); }
+      // ?row= is a link to one row.
+      if (table && (table.id!==active || next!==scope || row!==only)) { scope = next; pick(table.id); only = row; }
     });
   });
   function address() {
@@ -92,7 +93,9 @@
     const slug = data.tables.find(t=>t.id===active)?.slug;
     if (slug) url.searchParams.set('table',slug);
     if (scope) url.searchParams.set('project',scope); else url.searchParams.delete('project');
-    replaceState(url,{});
+    if (only) url.searchParams.set('row',only); else url.searchParams.delete('row');
+    // A real navigation, so a later data reload keeps this address and view.
+    void goto(url,{replace:true,reset:false});
   }
   function choose(id:string) { pick(id); address(); }
   function setScope(id:string) { scope = id; pick(active); address(); void refresh(); }
@@ -159,7 +162,7 @@
     if (!active) return;
     const seqNow = ++seq;
     try {
-      const fresh = await send('POST','/api/tables-draft',{query:{table:active, filters, sortBy, descending, offset:pageOffset, project:scope || undefined, pins}}) as Grid;
+      const fresh = await send('POST','/api/tables-draft',{query:{table:active, filters, sortBy, descending, offset:pageOffset, project:scope || undefined, pins, row:only || undefined}}) as Grid;
       if (seqNow === seq) grid = fresh;
     } catch (e) { if (seqNow === seq) error = (e as Error).message; }
   }
@@ -175,7 +178,7 @@
     } catch (e) { error = (e as Error).message; return false; }
     finally { busy = false; }
   }
-  function pick(id:string) { opened=undefined; picked=[]; feeds=false; editing=undefined; typing=undefined; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; viewing = undefined; descending = false; sortBy = 'name'; error = ''; }
+  function pick(id:string) { only=''; opened=undefined; picked=[]; feeds=false; editing=undefined; typing=undefined; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; viewing = undefined; descending = false; sortBy = 'name'; error = ''; }
   // The dialog that is open: a filter (its place in the list, or the end for a new one) or the sort.
   let viewing = $state<number|'sort'>();
   const columnName = (id:string) => id==='name' ? 'Name' : columnOf(id)?.label ?? 'Column';
@@ -296,6 +299,7 @@
         {:else}<p class="tools">No rows are shared with this project yet.</p>{/if}
       {:else}<p class="tools" role="status">Loading project</p>{/if}
     {:else if active}
+      {#if only}<div class="tools"><span class="lbl">Showing one linked row</span><button class="btn" onclick={()=>{only='';address();}}>Show all</button></div>{/if}
       <div class="bar" class:open={tools} id="table-tools">
         <div class="fchips"><b class="wide">Filters</b><button class="btn wide" title="Raw SQL is not enabled" disabled>Edit SQL</button>
           <button class="fchip add" onclick={()=>viewing=filters.length} disabled={filters.length>=8}>+ Filter</button>
@@ -310,14 +314,14 @@
         remove={typeof viewing==='number' && viewing<filters.length ? ()=>removeFilter(viewing as number) : undefined} />{/if}
       {#if editing}<CellDialog {...editing} close={()=>editing=undefined} save={(value)=>change({op:'cell',row:editing!.row,column:editing!.column.id,value})} />{/if}
       {#if typing}<ColumnDialog column={typing} close={()=>typing=undefined} save={(type,options)=>{filters=[];return change({op:'column_type',table:active,column:typing!.id,type,options});}} />{/if}
-      {#if openedRow}{#key openedRow.id}<RowDialog name={openedRow.name} source={openedRow.source} deletable={data.writable && (openedRow.imported || openedRow.own)}
+      {#if openedRow}{#key openedRow.id}<RowDialog name={openedRow.name} source={openedRow.source} deletable={data.writable && (openedRow.imported || openedRow.own)} writable={data.writable}
         close={()=>opened=undefined} remove={()=>change({op:'delete',row:openedRow!.id})} changed={refresh} />{/key}{/if}
       {#if grid}
         <div class="sheet"><table class="sh grid"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{#if data.writable && !c.typeFixed}<button class="colhead" title={`${COLUMN_KINDS[c.type].label} column`} aria-label={`Set type of ${c.label}`} onclick={()=>typing=c}>{c.label}</button>{:else}{c.label}{/if}{#if c.feed}&nbsp;<span class="lbl">(feed)</span>{/if}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
           <tbody>{#each grid.rows as r (r.id)}<tr>
             <td class="namecell">{#if current==='people' && data.writable}<input type="checkbox" aria-label={`Select ${r.name}`} value={r.name} bind:group={picked} />{/if}<input aria-label="Name" size={Math.min(24,Math.max(3,r.name.length))} readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /><button class="btn" aria-label={`Open ${r.name}`} title="Open" onclick={()=>opened=r.id}>{r.source?.fileId ? '⎙' : '⤢'}</button></td>
             {#each grid.columns as c (c.id)}{@const locked=!data.writable || c.feed || (r.imported && c.fixed) || !!r.locked?.includes(c.id)}
-              <td><TableCell column={c} value={r.cells[c.id] ?? ''} readonly={locked} save={(value)=>change({op:'cell',row:r.id,column:c.id,value})} open={()=>editing={row:r.id,name:r.name,column:c,value:r.cells[c.id] ?? '',readonly:locked}} /></td>{/each}
+              <td><TableCell column={c} value={r.cells[c.id] ?? ''} readonly={locked} save={(value)=>change({op:'cell',row:r.id,column:c.id,value})} open={()=>{if (data.writable && r.source?.family==='task' && (c.slug==='people' || (c.fixed && c.slug.startsWith('legacy_')))) opened=r.id; else editing={row:r.id,name:r.name,column:c,value:r.cells[c.id] ?? '',readonly:locked};}} /></td>{/each}
             <td>{#each r.projects as p (p.id)}<div>{p.name} {#if data.writable && !r.imported}<button class="btn" disabled={busy} aria-label={`Remove from ${p.name}`} onclick={()=>change({op:'unshare',row:r.id,project:p.id})}>×</button>{/if}</div>{/each}
               {#if data.writable && !r.imported}{#if projectRow === r.id}
                 <form onsubmit={async(e)=>{e.preventDefault();if(await change({op:'project',row:r.id,project})) projectRow='';}}>

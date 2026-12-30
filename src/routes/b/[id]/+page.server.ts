@@ -11,9 +11,10 @@ import { isId } from "#lib/validate";
 import { liftBoardTodos } from "#lib/accounts/todos";
 import { listSessions } from "#lib/accounts/sessions";
 import { taskBoardInfo } from "#lib/accounts/taskBoards";
+import { boardLanding, draftTablesReady } from "#lib/accounts/tables";
 
 /** One board, for its members only; anyone else gets a plain 404. */
-export const load: PageServerLoad = async ({ params }) => {
+export const load: PageServerLoad = async ({ params, url }) => {
   const cfg = accountsConfig();
   if (cfg.mode === "off") error(404, "Not found");
   if (cfg.mode !== "on" || !(await accountsReady())) return { unavailable: true as const };
@@ -26,6 +27,8 @@ export const load: PageServerLoad = async ({ params }) => {
   if (!found || !info) error(404, "Not found");
   // To-do cards written before their lines were tasks: lift them before tasks load.
   await liftBoardTodos(account.id, id, (await found.store.getBoard()).items);
+  // The board is a project now. A link to one of its cards opens that card's row.
+  if (await draftTablesReady()) redirect(307, await boardLanding(id, url.searchParams.get("item") ?? url.searchParams.get("card") ?? undefined));
   const taskBoard = await taskBoardInfo(account.id, id);
   const [columns, tasks, people, refs, sessions] = await Promise.all([
     listColumns(account.id, `board:${id}`),

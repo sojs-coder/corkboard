@@ -1,11 +1,12 @@
 <script lang="ts">
   import { send } from './api';
   import Attachments from './cells/Attachments.svelte';
+  import TaskFields from './TaskFields.svelte';
   import type { RowSource } from '#lib/accounts/tables';
   import type { TaskAttachment } from '#lib/sheets';
 
-  let {name, source, deletable, close, remove, changed}: {
-    name:string; source:RowSource|null; deletable:boolean;
+  let {name, source, deletable, writable, close, remove, changed}: {
+    name:string; source:RowSource|null; deletable:boolean; writable:boolean;
     close:()=>void; remove:()=>Promise<boolean>; changed:()=>Promise<void>;
   } = $props();
   let error = $state(''), busy = $state(false);
@@ -48,6 +49,7 @@
       </p>
       {#if gh.issue && !gh.pr}<button disabled={busy} onclick={start}>▶ Start session</button>{/if}
     {/if}
+    {#if source?.family==='task'}<TaskFields task={source.id} {writable} {changed} />{/if}
     {#if source?.family==='task'}<Attachments value={source.attachments ?? []} uploadBoard={source.board} onchange={attach} />{/if}
     <div class="dialog-buttons">
       {#if deletable}<button class="danger" disabled={busy} onclick={destroy}>Delete</button>{/if}
