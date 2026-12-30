@@ -80,10 +80,53 @@ try {
   assert.deepEqual(linked.map(l=>l.name),['Ada Fixture']);
   assert.equal((await op(b,{op:'unlink',row:theirs.id,link:linked[0].id})).status,200);
 
+  // A task's people and pin are editable from Tables, for members only.
+  const chore = (await grid(a,ta.tasks,{project})).data.rows[0].source.id;
+  const editor = (who) => op(who,{taskEditor:chore});
+  assert.equal((await editor(out)).status,404);
+  const open_ = (await editor(b)).data;
+  assert.ok(open_.contacts.includes('Ada Fixture'));
+  assert.equal((await call(`/api/tasks/${chore}`,{cookie:b.cookie,method:'PATCH',body:{people:['Ada Fixture']}})).status,200);
+  const card = open_.projects.find(p=>p.id===project).cards.find(c=>c.label.startsWith('A note'));
+  const [,boardId,cardId] = card.value.split(':');
+  assert.equal((await call(`/api/tasks/${chore}/pin`,{cookie:b.cookie,body:{boardId,cardId}})).status,200);
+  const pinned = (await editor(b)).data;
+  assert.deepEqual(pinned.people,['Ada Fixture']);
+  assert.ok(pinned.pinned.startsWith(`i:${project}:`));
+  assert.ok(pinned.projects.find(p=>p.id===project).cards.some(c=>c.value===pinned.pinned));
+  assert.equal((await call(`/api/tasks/${chore}/pin`,{cookie:b.cookie,body:{boardId:project}})).status,200);
+  assert.equal((await editor(b)).data.pinned,`b:${project}`);
+
+  // Pinning to a card made a to-do tied to it; clear both for the checks below.
+  await db.query(`delete from cb_links l using cb_items i where i.board_id=l.board_id and (i.id=l.from_id or i.id=l.to_id) and l.board_id=$1 and i.data->>'kind'='todo'`,[project]);
+  await db.query(`delete from cb_items where board_id=$1 and data->>'kind'='todo'`,[project]);
+
+  // A task's own project opens from the task.
+  const own_ = await call(`/api/tasks/${chore}/board`,{cookie:a.cookie,body:{}});
+  assert.equal(own_.status,200);
+  assert.equal((await grid(a,ta.items,{project:own_.data.boardId})).status,200);
+  assert.ok(Array.isArray((await editor(a)).data.sessions));
+
+  // Loading Tables never rewrites a to-do card.
+  const todoId = randomUUID();
+  await db.query(`insert into cb_items(board_id,id,data) values($1,$2,jsonb_build_object('kind','todo','text',E'List\\nleft alone','x',0,'y',0,'w',200,'h',100))`,[project,todoId]);
+  const before = await count('cb_tasks where board_id=$1',[project]);
+  assert.equal((await fetch(new URL('/tables',base),{headers:{Cookie:a.cookie}})).status,200);
+  assert.equal(await count('cb_tasks where board_id=$1',[project]),before);
+  await db.query('delete from cb_items where board_id=$1 and id=$2',[project,todoId]);
+
   // The old screens lead to Tables; a stranger's board is still not found.
   const follow = (u,o={}) => fetch(new URL(u,base),{...o,redirect:'manual'});
+  // A card link lands on that card's own row; a bare board link on the table with something in it.
+  const sourceOf = async (kind) => (await db.query(`select i.id as item, a.id as row from cb_items i join cork_tables.legacy_rows a on a.family='item' and a.scope=i.board_id and a.source_id=i.id
+    where i.board_id=$1 and i.data->>'kind'=$2 limit 1`,[project,kind])).rows[0];
+  const contact = await sourceOf('contact');
+  const only = (await grid(b,tb.people,{project,row:contact.row})).data.rows;
+  assert.deepEqual(only.map(r=>r.id),[contact.row]);
   for (const [from,to_] of [['/','/tables'],['/tasks','/tables?table=tasks'],['/people','/tables?table=people'],
-    [`/b/${project}`,`/tables?project=${project}`],[`/b/${project}?item=x`,`/tables?table=items&project=${project}`]]) {
+    [`/b/${project}`,`/tables?table=tasks&project=${project}`],[`/b/${project}?item=gone`,`/tables?table=tasks&project=${project}`],
+    [`/b/${project}?item=${contact.item}`,`/tables?table=people&project=${project}&row=${contact.row}`],
+    [`/b/${project}?card=${contact.item}`,`/tables?table=people&project=${project}&row=${contact.row}`]]) {
     const r = await follow(from,{headers:{Cookie:b.cookie}});
     assert.equal(r.status,307,from); assert.equal(r.headers.get('location'),to_,from);
   }
