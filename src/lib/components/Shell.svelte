@@ -18,8 +18,8 @@
   const tables = $derived(!!page.data.hasTables);
   const project = $derived(path === "/tables" ? page.url.searchParams.get("project") : null);
   const home = $derived(tables ? "/tables" : "/tasks");
-  // On Tables a project filters the table in view; from elsewhere it opens the table with something in it.
-  const projectHref = (id: string) => (tables && path === "/tables" ? `/tables?project=${encodeURIComponent(id)}` : `/b/${encodeURIComponent(id)}`);
+  // A project link opens the table with something in it, wherever it is clicked. The dropdown keeps the table.
+  const projectHref = (id: string) => `/b/${encodeURIComponent(id)}`;
 
   let naming = $state(false);
   let newName = $state("");
