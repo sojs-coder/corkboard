@@ -27,7 +27,7 @@
     <div class="row">
       <button class="btn dark" disabled={busy || !sql.trim()}>{busy ? 'Running' : 'Run'}</button>
       <button type="button" class="btn" onclick={close}>Back to table</button>
-      <span class="lbl">Read-only. Your rows and rows shared with you.</span>
+      <span class="lbl">Read-only, SQLite syntax. Your rows and rows shared with you.</span>
     </div>
   </form>
   {#if tables.length}
