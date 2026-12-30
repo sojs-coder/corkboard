@@ -25,6 +25,7 @@
   const PAGES = [
     ["/today", "Today"],
     ["/tasks", "Tasks"],
+    ["/tables", "Tables"],
     ["/sessions", "Sessions"],
     ["/people", "People"],
     ["/email", "Email"],
@@ -73,8 +74,8 @@
         <div class="lbl">Pages</div>
       </div>
     {/if}
-    {#each PAGES as [href, label] (href)}
-      <a class="nav" class:on={path === href} {href}>{label}{#if count(href) != null}<small>{count(href)}</small>{/if}</a>
+    {#each PAGES.filter(([href]) => href !== "/tables" || page.data.hasTables) as [href, label] (href)}
+      <a class="nav" class:on={path === href} class:here={path === "/tables" && href === path} {href}>{label}{#if count(href) != null}<small>{count(href)}</small>{/if}</a>
     {/each}
     <div class="lbl">Boards</div>
     {#each nav?.boards ?? [] as b (b.id)}
@@ -131,6 +132,7 @@
     .mbar .brand { margin: 0; }
     .mnav { display: flex; flex-direction: column; gap: 1px; margin-bottom: 4px; }
     .mnav .lbl:first-child { margin-top: 0; }
+    .mnav ~ .here { display: none; }
     .burger { width: 44px; height: 44px; display: grid; place-content: center; gap: 4px; background: none; border: 0; padding: 0; cursor: pointer; }
     .burger i { display: block; width: 18px; height: 2px; background: var(--ink); }
     .scrim { display: block; position: fixed; inset: 0; z-index: 60; background: #0004; border: 0; padding: 0; }
