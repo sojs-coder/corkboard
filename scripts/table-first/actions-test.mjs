@@ -58,6 +58,39 @@ try {
   assert.equal((await op(out,{op:'cell',row:ada.id,column:col(mine,'email'),value:'x@example.test'})).status,409);
   assert.equal((await op(out,{op:'cell',row:ada.id,column:col(await grid(out,to.people),'email'),value:'x@example.test'})).status,409);
 
+  // All projects lists what each account can see: own rows and shared ones, nothing private.
+  assert.equal((await op(a,{op:'add',table:ta.items,name:'Private to owner'})).status,200);
+  const all = await grid(b,tb.people);
+  assert.deepEqual(names(all),['Ada F','Ada Fixture']);
+  assert.equal(all.data.rows.find(r=>r.name==='Ada Fixture').cells[col(all,'email')],'ada@example.test');
+  assert.deepEqual(names(await grid(b,tb.tasks)),['A task']);
+  assert.ok(!names(await grid(b,tb.items)).includes('Private to owner'));
+  assert.deepEqual(names(await grid(b,tb.people,{filters:[{column:col(all,'email'),op:'contains',value:'ada@'}]})),['Ada Fixture']);
+  assert.deepEqual(names(await grid(out,to.people)),[]);
+  await db.query("delete from cb_items where data->>'text'='Private to owner'");
+
+  // A member finds link targets on a shared board, an outsider none.
+  const theirs = (await grid(b,tb.items,{pins:false})).data.rows.find(r=>r.name==='A note');
+  const found = async (who,row,term) => (await op(who,{linkSearch:{row,term}})).data.map(t=>t.name).sort();
+  assert.deepEqual(await found(b,theirs.id,'Ada'),['Ada F','Ada Fixture']);
+  assert.deepEqual(await found(out,theirs.id,'Ada'),[]);
+  const target = (await op(b,{linkSearch:{row:theirs.id,term:'Ada Fixture'}})).data[0];
+  assert.equal((await op(b,{op:'link',from:theirs.id,to:target.id})).status,200);
+  const linked = (await grid(b,tb.items,{pins:false})).data.rows.find(r=>r.name==='A note').links;
+  assert.deepEqual(linked.map(l=>l.name),['Ada Fixture']);
+  assert.equal((await op(b,{op:'unlink',row:theirs.id,link:linked[0].id})).status,200);
+
+  // The old screens lead to Tables; a stranger's board is still not found.
+  const follow = (u,o={}) => fetch(new URL(u,base),{...o,redirect:'manual'});
+  for (const [from,to_] of [['/','/tables'],['/tasks','/tables?table=tasks'],['/people','/tables?table=people'],
+    [`/b/${project}`,`/tables?project=${project}`],[`/b/${project}?item=x`,`/tables?table=items&project=${project}`]]) {
+    const r = await follow(from,{headers:{Cookie:b.cookie}});
+    assert.equal(r.status,307,from); assert.equal(r.headers.get('location'),to_,from);
+  }
+  assert.equal((await follow(`/b/${project}`,{headers:{Cookie:out.cookie}})).status,404);
+  assert.equal((await follow(`/b/${project}/share`,{headers:{Cookie:b.cookie}})).status,200);
+  assert.equal((await follow(`/tables?project=${project}`,{headers:{Cookie:b.cookie}})).status,200);
+
   // A member's delete never discards the owner's table-only values.
   assert.equal((await op(a,{op:'column',table:ta.people,label:'Private'})).status,200);
   const secret = col(await grid(a,ta.people),'private');
