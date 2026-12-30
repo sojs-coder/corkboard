@@ -37,5 +37,5 @@ export const POST: RequestHandler = async ({request}) => {
   const mutation = mutateGrid.safeParse(body);
   if (!mutation.success) return reply({error:'Check the name and field values.'},400);
   const changed = await writeGrid(allowed.account.id,mutation.data);
-  return changed ? reply(changed) : reply({error:'That name is already in use, or the row or table is not available.'},409);
+  return changed ? reply(changed) : reply({error:mutation.data.op === 'cell' ? 'That value does not fit this column, or the row is not available.' : 'That name is already in use, or the row or table is not available.'},409);
 };
