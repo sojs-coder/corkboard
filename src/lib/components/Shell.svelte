@@ -18,6 +18,8 @@
   const tables = $derived(!!page.data.hasTables);
   const project = $derived(path === "/tables" ? page.url.searchParams.get("project") : null);
   const home = $derived(tables ? "/tables" : "/tasks");
+  // On Tables a project filters the table in view; from elsewhere it opens the table with something in it.
+  const projectHref = (id: string) => (tables && path === "/tables" ? `/tables?project=${encodeURIComponent(id)}` : `/b/${encodeURIComponent(id)}`);
 
   let naming = $state(false);
   let newName = $state("");
@@ -99,7 +101,7 @@
       <div class="lbl">{tables ? "Projects" : "Boards"}</div>
       {#each nav?.boards ?? [] as b (b.id)}
         {@const here = tables ? project === b.id : path === `/b/${b.id}`}
-        <a class="nav" class:on={here && (tables || card == null)} href={tables ? `/tables?project=${encodeURIComponent(b.id)}` : `/b/${encodeURIComponent(b.id)}`}>
+        <a class="nav" class:on={here && (tables || card == null)} href={projectHref(b.id)}>
           <button class="dot" style:background={b.color} title="Change color" aria-label="Change {b.name}'s color"
             onclick={(e) => { e.preventDefault(); e.stopPropagation(); recolor(b.id, b.color); }}></button>
           {b.name}
@@ -108,7 +110,7 @@
           <a class="nav chain" class:on={here && card === s.card} href="/b/{encodeURIComponent(b.id)}?card={encodeURIComponent(s.card)}">⌁ {s.name}<small>{s.size}</small></a>
         {/each}
         {#each b.taskBoards ?? [] as t (t.id)}
-          <a class="nav chain" class:on={tables ? project === t.id : path === `/b/${t.id}`} href={tables ? `/tables?project=${encodeURIComponent(t.id)}` : `/b/${encodeURIComponent(t.id)}`}>◦ {t.name}</a>
+          <a class="nav chain" class:on={tables ? project === t.id : path === `/b/${t.id}`} href={projectHref(t.id)}>◦ {t.name}</a>
         {/each}
       {/each}
       {#if naming}
