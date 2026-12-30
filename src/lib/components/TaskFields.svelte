@@ -68,7 +68,7 @@
       <b>{r.name}</b>
       <span class="people">
         {#each r.links as l (l.id)}
-          <span class="sh-chip">{l.label}{#if writable}<button type="button" disabled={busy} aria-label={`Unlink ${l.label}`} onclick={()=>setLinks(r.id,held.filter((x)=>x!==l.id))}>×</button>{/if}</span>
+          <span class="sh-chip"><span class="text">{l.label}</span>{#if writable}<button type="button" disabled={busy} aria-label={`Unlink ${l.label}`} onclick={()=>setLinks(r.id,held.filter((x)=>x!==l.id))}>×</button>{/if}</span>
         {/each}
         {#if writable}
           <select aria-label={`Add to ${r.name}`} disabled={busy} value="" onchange={(e)=>{const v=e.currentTarget.value; e.currentTarget.value=''; if (v) void setLinks(r.id,[...held,v]);}}>
@@ -92,7 +92,8 @@
 <style>
   .field { display:flex; flex-direction:column; gap:4px; margin:10px 0; min-width:0; }
   .people { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-  .people .sh-chip { display:inline-flex; align-items:center; gap:2px; max-width:100%; overflow:hidden; }
-  .people button { border:0; background:none; cursor:pointer; min-width:28px; min-height:28px; }
+  .people .sh-chip { display:inline-flex; align-items:center; gap:2px; max-width:100%; min-width:0; }
+  .text { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .people button { flex:none; border:0; background:none; cursor:pointer; min-width:28px; min-height:28px; }
   select { max-width:100%; min-height:34px; font:16px var(--ui); background:#fff; border:1px solid var(--rule); border-radius:6px; }
 </style>
