@@ -3,7 +3,9 @@ import { z } from 'zod';
 import { cleanContact, cleanPatch, isId } from '../validate';
 import type { Contact, Item } from '../types';
 import { liftTodo } from './todos';
-import { parseStructured, structuredText } from './cellText';
+import { parseStructured, structuredItems, structuredText } from './cellText';
+import { COLUMN_KINDS, KIND_IDS, parseItems, resolveType, type Kind } from '../columnTypes';
+import { SOURCES } from './feeds/sources';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { cleanTaskInput, createTask, updateTask } from './sheets';
@@ -16,7 +18,9 @@ const CELLS = `(select row_id,column_id,value from cork_tables.all_cells
 
 const label = z.string().trim().min(1).max(80);
 const id = z.uuid();
-export const filter = z.object({column: z.union([id, z.literal('name')]), op: z.enum(['contains','equals','blank']), value:z.string().max(400).default('')});
+export const filter = z.object({column: z.union([id, z.literal('name')]), op: z.enum(['contains','equals','blank','gt','lt']), value:z.string().max(400).default('')});
+const kind = z.enum(KIND_IDS as [Kind, ...Kind[]]);
+const options = z.array(z.string().trim().min(1).max(80)).max(50);
 const offset = z.number().int().min(0).max(100_000).default(0);
 export const queryGrid = z.object({table:id,offset, filters:z.array(filter).max(8).default([]), sortBy:z.union([id,z.literal('name')]).default('name'), descending:z.boolean().default(false)});
 export const projectQuery = z.object({project:z.string().min(1).max(80),offset});
@@ -25,7 +29,8 @@ export const originalsQuery = z.object({kind:z.enum(['column','person_fields']),
 export const linkSearch = z.object({row:id, term:z.string().trim().min(2).max(120)});
 export const mutateGrid = z.discriminatedUnion('op', [
   z.object({op:z.literal('table'),label}),
-  z.object({op:z.literal('column'),table:id,label}),
+  z.object({op:z.literal('column'),table:id,label,type:kind.default('text'),options:options.default([])}),
+  z.object({op:z.literal('column_type'),table:id,column:id,type:kind,options:options.default([])}),
   z.object({op:z.literal('add'),table:id,name:z.string().trim().min(1).max(500)}),
   z.object({op:z.literal('rename'),row:id,name:z.string().trim().min(1).max(500)}),
   z.object({op:z.literal('cell'),row:id,column:id,value:z.string().max(10000)}),
@@ -56,11 +61,14 @@ export async function gridProjects(account: string) {
 }
 /** Membership is checked in the same statement that reads shared rows. */
 export async function readProjectGrid(account: string, project: string, offset = 0) {
-  const {rows} = await pool().query<{id:string;name:string;rows:{id:string;name:string;fields:{label:string;value:string;slug?:string}[]; imported:boolean; links:TableLink[]}[]}>(`
+  await ensureFeedTables();
+  const {rows} = await pool().query<{id:string;name:string;rows:{id:string;name:string;fields:{label:string;value:string;meta?:{table:string;column:string;type:string|null;options:string[]|null;legacy:string|null}}[]; imported:boolean; links:TableLink[]}[]}>(`
     select p.id,p.name,coalesce((select jsonb_agg(to_jsonb(item)) from (
       select r.id,r.name, (a.id is not null) as imported, coalesce((select jsonb_agg(
-        jsonb_build_object('label',c.label,'slug',c.slug,'value',v.value) order by c.position,c.id)
-        from cork_tables.all_cells v join cork_tables.all_columns c on c.id=v.column_id where v.row_id=r.id and (not c.owner_only or r.account_id=$1)
+        jsonb_build_object('label',c.label,'value',v.value,'meta',jsonb_build_object('table',t.slug,'column',c.slug,'type',ct.type,'options',ct.options,'legacy',lc.type)) order by c.position,c.id)
+        from cork_tables.all_cells v join cork_tables.all_columns c on c.id=v.column_id join cork_tables.tables t on t.id=c.table_id
+        left join public.cb_column_types ct on ct.column_id=c.id left join public.cb_columns lc on lc.id=c.source_id
+        where v.row_id=r.id and (not c.owner_only or r.account_id=$1)
       ),'[]'::jsonb) as fields,
       coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id)
         from cork_tables.all_links l join cork_tables.rows t on t.id=l.to_row
@@ -78,8 +86,12 @@ export async function readProjectGrid(account: string, project: string, offset =
     where p.id=$2 and m.account_id=$1`,[account,project,offset]);
   const result = rows[0];
   if (result) {
-    await showStructured(account, result.rows.flatMap(r=>r.fields.map(f=>({slug:f.slug ?? '',imported:r.imported,value:f.value,set:(t:string)=>{f.value=t;}}))));
-    for (const r of result.rows) { r.fields=r.fields.filter(f=>f.value!==''); for (const f of r.fields) delete f.slug; }
+    await showStructured(account, result.rows.flatMap(r=>r.fields.map(f=>({fixed:r.imported && (f.meta?.column==='people' || !!f.meta?.column.startsWith('legacy_')),
+      many:false,value:f.value,set:(t:string)=>{f.value=t;}}))));
+    for (const r of result.rows) {
+      for (const f of r.fields) { if (f.meta && f.value) f.value=COLUMN_KINDS[resolveType(f.meta).type].show(f.value); delete f.meta; }
+      r.fields=r.fields.filter(f=>f.value!=='');
+    }
   }
   return result ? {...result, truncated:result.rows.length>100, rows:result.rows.slice(0,100)} : null;
 }
@@ -92,48 +104,79 @@ export async function findLinkTargets(account: string, row: string, term: string
     order by r.name,t.label,r.id limit 20`,[account,row,term]);
   return rows;
 }
-type Cell = {slug:string; imported:boolean; value:string; set:(text:string)=>void};
+type Cell = {fixed:boolean; many:boolean; value:string; set:(text:string)=>void};
 /** Lists and links are stored as JSON; show words. Returns the cells it changed, which are not typeable. */
 async function showStructured(account: string, cells: Cell[]) {
   const found = cells.flatMap(c=>{
-    const v = c.imported && (c.slug==='people' || c.slug.startsWith('legacy_')) ? parseStructured(c.value) : null;
+    const v = c.fixed ? parseStructured(c.value) : null;
     return v ? [{c,v}] : [];
   });
   const ids = [...new Set(found.flatMap(({v})=>Array.isArray(v) ? v.filter((x):x is string=>typeof x==='string') : []))];
   const names = new Map(ids.length ? (await pool().query<{id:string;name:string}>(`select i.id, left(split_part(coalesce(i.data->>'text',''), E'\\n', 1),120) as name
     from public.cb_items i join public.cb_board_members m on m.board_id=i.board_id where m.account_id=$1 and i.id=any($2)`,[account,ids])).rows
     .filter(r=>r.name).map(r=>[r.id,r.name] as const) : []);
-  for (const {c,v} of found) c.set(structuredText(v,names));
-  return found.map(f=>f.c);
+  for (const {c,v} of found) c.set(c.many && Array.isArray(v) ? JSON.stringify(structuredItems(v,names)) : structuredText(v,names));
 }
+type Column = {id:string;label:string;slug:string;feed:boolean;type:Kind;options:string[];fixed:boolean;typeFixed:boolean};
+// Imported columns the app owns: editing them here would break files, types or sync.
+const APP_COLUMNS = ['kind','file_id','file_name','people','source'];
+async function tableColumns(db: Pick<PoolClient,'query'>, account: string, table: string): Promise<Column[]> {
+  const {rows} = await db.query<{id:string;label:string;slug:string;position:number;tslug:string;type:string|null;options:string[]|null;legacy:string|null;choices:unknown;source:string|null;field:string|null}>(
+    `select c.id,c.label,c.slug,c.position,t.slug as tslug,ct.type,ct.options,lc.type as legacy,to_jsonb(lc.options) as choices,f.source,f.config->>'field' as field
+     from cork_tables.all_columns c join cork_tables.tables t on t.id=c.table_id
+     left join public.cb_column_types ct on ct.column_id=c.id
+     left join public.cb_columns lc on lc.id=c.source_id
+     left join public.cb_feeds f on f.column_id=c.id
+     where c.table_id=$1 and t.account_id=$2 order by c.position,c.id limit 80`,[table,account]);
+  return rows.map(c=>{
+    const fed = c.source ? SOURCES[c.source]?.types?.[c.field ?? ''] ?? {type:'text' as const} : null;
+    const t = fed ? {type:fed.type as Kind, options:('options' in fed && fed.options) || []}
+      : resolveType({table:c.tslug,column:c.slug,type:c.type,options:c.options,legacy:c.legacy,choices:c.choices});
+    const fixed = c.position!==0 && (APP_COLUMNS.includes(c.slug) || (c.slug.startsWith('legacy_') && c.legacy!=='text'));
+    return {id:c.id,label:c.label,slug:c.slug,feed:!!c.source,type:t.type,options:t.options,fixed,typeFixed:!!c.source || c.legacy==='relation' || c.slug==='people'};
+  });
+}
+// Sort and compare keys by type. A value that doesn't fit its column's type is null, so it sorts last.
+const asNumber = (e: string) => String.raw`case when ${e} ~ '^\s*[+-]?\$?\s*([0-9][0-9,]*(\.[0-9]*)?|\.[0-9]+)\s*%?\s*$' then regexp_replace(${e},'[$,%+\s]','','g')::numeric end`;
+const asDate = (e: string) => String.raw`case when ${e} ~ '^\d{4}-\d{2}-\d{2}' then left(${e},10) end`;
 export async function readGrid(account: string, input: z.infer<typeof queryGrid>) {
   const db = pool();
   await ensureFeedTables();
   if (!(await db.query('select 1 from cork_tables.tables where id=$1 and account_id=$2',[input.table,account])).rowCount) return null;
-  const {rows:columns} = await db.query<{id:string,label:string,slug:string,feed:boolean}>(`select c.id,c.label,c.slug,
-    exists(select 1 from public.cb_feeds f where f.column_id=c.id) as feed from cork_tables.all_columns c join cork_tables.tables t on t.id=c.table_id
-    where c.table_id=$1 and t.account_id=$2 order by position,c.id limit 80`,[input.table,account]);
-  const params: string[] = [input.table,account];
+  const columns = await tableColumns(db,account,input.table);
+  const params: unknown[] = [input.table,account];
+  const bind = (v: unknown) => { params.push(v); return `$${params.length}`; };
+  const cell = (column: string) => `(select value from ${CELLS} v where row_id=r.id and column_id=${bind(column)})`;
   const sql: string[] = [];
   for (const f of input.filters) {
-    let expr = 'r.name';
+    let expr = 'r.name', type = COLUMN_KINDS.text;
     if (f.column !== 'name') {
-      if (!columns.some(c=>c.id===f.column)) return null;
-      params.push(f.column);
-      expr = `(select value from ${CELLS} v where row_id=r.id and column_id=$${params.length})`;
+      const c = columns.find(c=>c.id===f.column);
+      if (!c) return null;
+      type = COLUMN_KINDS[c.type];
+      expr = cell(f.column);
     }
-    if (f.op === 'blank') sql.push(`coalesce(${expr}, '') = ''`);
-    else {
-      params.push(f.value);
-      const val = `$${params.length}`;
-      sql.push(f.op === 'contains' ? `strpos(lower(${expr}),lower(${val})) > 0` : `${expr} = ${val}`);
+    if (!type.ops.includes(f.op)) return null;
+    if (f.op === 'blank') sql.push(type.sort==='check' ? `coalesce(${expr}, '') <> 'true'` : `coalesce(${expr}, '') in ('','[]')`);
+    else if (f.op === 'contains') sql.push(`strpos(lower(${expr}),lower(${bind(f.value)})) > 0`);
+    else if (type.sort === 'number' || type.sort === 'date') {
+      // A half-typed number or date matches nothing.
+      const value = type.clean(f.value, []);
+      const cmp = f.op === 'gt' ? '>' : f.op === 'lt' ? '<' : '=';
+      sql.push(!value ? `(${expr} is null and false)` : type.sort === 'number' ? `${asNumber(expr)} ${cmp} ${bind(value)}::numeric` : `${asDate(expr)} ${cmp} ${bind(value)}`);
     }
+    else if (type.many) sql.push(`strpos(${expr}, to_json(${bind(f.value)}::text)::text) > 0`);
+    else sql.push(`${expr} = ${bind(f.value)}`);
   }
-  let sortExpr = 'r.name';
+  const dir = input.descending ? 'desc' : 'asc';
+  let order = `r.name ${dir}`;
   if (input.sortBy !== 'name') {
-    if (!columns.some(c=>c.id===input.sortBy)) return null;
-    params.push(input.sortBy);
-    sortExpr = `(select value from ${CELLS} v where row_id=r.id and column_id=$${params.length})`;
+    const c = columns.find(c=>c.id===input.sortBy);
+    if (!c) return null;
+    const e = cell(c.id), sort = COLUMN_KINDS[c.type].sort;
+    const key = sort==='number' ? asNumber(e) : sort==='date' ? asDate(e) : sort==='check' ? `coalesce(${e}='true',false)`
+      : sort==='option' && c.options.length ? `array_position(${bind(c.options)}::text[],${e})` : `lower(nullif(nullif(${e},''),'[]'))`;
+    order = `${key} ${dir} nulls last`;
   }
   params.push(String(input.offset));
   const offsetParam = `$${params.length}::integer`;
@@ -147,9 +190,9 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
       coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id) from cork_tables.all_links l join cork_tables.rows t on t.id=l.to_row where l.from_row=r.id and (t.account_id=$2 or l.source_kind='task') and ${rowVisible('t','$2')}),'[]'::jsonb) as links
       from cork_tables.rows r left join cork_tables.legacy_rows a on a.id=r.id
       where r.table_id=$1 and r.account_id=$2 and ${rowVisible('r','$2')} ${sql.length ? `and ${sql.join(' and ')}` : ''}
-      order by ${sortExpr} ${input.descending ? 'desc' : 'asc'} nulls last, r.id limit 201 offset ${offsetParam}`,params);
+      order by ${order}, r.id limit 201 offset ${offsetParam}`,params);
     const shown = rows.slice(0,200) as ((typeof rows)[number] & {locked?:string[]})[];
-    await showStructured(account, shown.flatMap(r=>columns.flatMap(c=>r.cells[c.id] ? [{slug:c.slug,imported:r.imported,value:r.cells[c.id],
+    await showStructured(account, shown.flatMap(r=>columns.flatMap(c=>r.cells[c.id] ? [{fixed:r.imported && c.fixed,many:!!COLUMN_KINDS[c.type].many,value:r.cells[c.id],
       set:(t:string)=>{r.cells[c.id]=t; (r.locked??=[]).push(c.id);}}] : [])));
     return {columns, rows:shown, truncated:rows.length>200};
   } finally {
@@ -239,11 +282,36 @@ export async function writeGrid(account: string, m: z.infer<typeof mutateGrid>) 
   for (const run of hooks) await run();
   return result;
 }
+async function setType(db:PoolClient,column:string,type:Kind,choices:string[]) {
+  await db.query(`insert into public.cb_column_types(column_id,type,options) values($1,$2,$3::jsonb)
+    on conflict(column_id) do update set type=excluded.type,options=excluded.options`,[column,type,JSON.stringify(choices)]);
+}
 async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typeof mutateGrid>,live:boolean,hooks:(()=>Promise<unknown>)[]) {
+  await ensureFeedTables();
   if (m.op === 'cell') {
-    await ensureFeedTables();
-    // The data feed owns these values.
-    if ((await db.query('select 1 from public.cb_feeds where column_id=$1',[m.column])).rowCount) return;
+    const table = (await db.query<{table_id:string}>('select table_id from cork_tables.rows where id=$1 and account_id=$2',[m.row,account])).rows[0];
+    const columnId = m.column;
+    const column = table && (await tableColumns(db,account,table.table_id)).find(c=>c.id===columnId);
+    // The data feed owns its values.
+    if (!column || column.feed) return;
+    const value = COLUMN_KINDS[column.type].clean(m.value,column.options);
+    if (value === null) return;
+    m = {op:'cell',row:m.row,column:m.column,value};
+    // A new tag becomes one of the column's choices.
+    const added = column.type==='multi' ? parseItems(value).filter(x=>!column.options.includes(x)) : [];
+    if (added.length) await setType(db,column.id,column.type,[...column.options,...added].slice(0,50));
+  }
+  if (m.op === 'column_type') {
+    const column = (await tableColumns(db,account,m.table)).find(c=>c.id===m.column);
+    if (!column || column.typeFixed) return;
+    let choices = COLUMN_KINDS[m.type].options ? [...new Set(m.options)] : [];
+    // No choices given: offer the values the column already holds.
+    if (COLUMN_KINDS[m.type].options && !choices.length) {
+      const held = (await db.query<{value:string}>(`select distinct value from ${CELLS} v where column_id=$1 and value<>'' order by value limit 200`,[m.column])).rows;
+      choices = [...new Set(held.flatMap(h=>parseItems(h.value)))].filter(x=>x.length<=80).slice(0,50);
+    }
+    await setType(db,m.column,m.type,choices);
+    return {id:m.column};
   }
   // Imported rows are edited through the app's own write paths, so both views
   // and the Google/GitHub sync hooks see one record.
@@ -277,7 +345,13 @@ async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typ
   }
   switch (m.op) {
     case 'table': return (await db.query(`insert into cork_tables.tables(account_id,label,slug) select $1::text,$2,$3 where (select count(*) from cork_tables.tables where account_id=$1)<100 on conflict do nothing returning id`,[account,m.label,slug(m.label)])).rows[0];
-    case 'column': if (slug(m.label).startsWith('legacy_')) return; else return (await db.query(`insert into cork_tables.columns(table_id,label,slug) select id,$3,$4 from cork_tables.tables where id=$1 and account_id=$2 and (select count(*) from cork_tables.columns where table_id=$1)<80 on conflict do nothing returning id`,[m.table,account,m.label,slug(m.label)])).rows[0];
+    case 'column': {
+      if (slug(m.label).startsWith('legacy_')) return;
+      await ensureFeedTables();
+      const made = (await db.query(`insert into cork_tables.columns(table_id,label,slug) select id,$3,$4 from cork_tables.tables where id=$1 and account_id=$2 and (select count(*) from cork_tables.columns where table_id=$1)<80 on conflict do nothing returning id`,[m.table,account,m.label,slug(m.label)])).rows[0];
+      if (made && m.type!=='text') await setType(db,made.id,m.type,COLUMN_KINDS[m.type].options ? [...new Set(m.options)] : []);
+      return made;
+    }
     case 'add': return (await db.query(`insert into cork_tables.rows(table_id,account_id,name) select id,account_id,$3 from cork_tables.tables where id=$1 and account_id=$2 returning id`,[m.table,account,m.name])).rows[0];
     case 'rename': return (await db.query(`update cork_tables.rows set name=$3,updated_at=now() where id=$1 and account_id=$2 returning id`,[m.row,account,m.name])).rows[0];
     case 'cell': return (await db.query(`insert into cork_tables.cells(row_id,column_id,table_id,value) select r.id,c.id,r.table_id,$4 from cork_tables.rows r join cork_tables.columns c using(table_id)
