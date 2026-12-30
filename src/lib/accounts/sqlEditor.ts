@@ -15,12 +15,12 @@ const MAX_CELL = 5000;
 /** Characters of result kept, checked row by row inside the query process. */
 const MAX_RESULT = 2_000_000;
 /** Kernel limit on the query process's memory, in KB. A value that would pass it fails. */
-const MEMORY_KB = 400_000;
+const MEMORY_KB = 300_000;
 const QUERY_MS = 8_000;
 const TOTAL_MS = 25_000;
-/** Rows and characters copied out of Postgres for one query, across all the tables it names. */
+/** Rows and bytes copied out of Postgres for one query, across all the tables it names. */
 const MAX_SOURCE_ROWS = 20_000;
-const MAX_SOURCE_CHARS = 10_000_000;
+const MAX_SOURCE_BYTES = 8_000_000;
 
 export class SqlError extends Error {}
 
@@ -75,7 +75,7 @@ type Output = { columns: string[]; rows: (string | null)[][]; truncated: boolean
 function query(tables: Source[], sql: string, ms: number): Promise<Output> {
   return new Promise((resolve, reject) => {
     // No memory limit, no run: the shell only starts the process once the limit is set.
-    const child = spawn('/bin/sh', ['-c', `ulimit -d ${MEMORY_KB} && exec "$0" "$@"`, process.execPath, '--no-warnings', '--max-old-space-size=256', '-e', CHILD],
+    const child = spawn('/bin/sh', ['-c', `ulimit -d ${MEMORY_KB} && exec "$0" "$@"`, process.execPath, '--no-warnings', '--max-old-space-size=128', '-e', CHILD],
       { env: {}, stdio: ['pipe', 'pipe', 'ignore'] });
     let out = '', timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, ms);
@@ -128,24 +128,25 @@ async function catalog(account: string, check: () => void): Promise<Table[]> {
 const blank = (v: string | undefined) => (!v || v === '[]' ? null : v);
 
 /** Exactly what the Tables page lists for this table with no project or filter chosen. */
-async function load(account: string, table: Table, limit: number): Promise<Source> {
-  const grid = await readGrid(account, { table: table.id, offset: 0, filters: [], sortBy: 'name', descending: false, pins: true }, limit);
+async function load(account: string, table: Table, budget: { rows: number; bytes: number }) {
+  const grid = await readGrid(account, { table: table.id, offset: 0, filters: [], sortBy: 'name', descending: false, pins: true }, budget);
   if (!grid) throw new SqlError('That table is not available.');
   if (grid.truncated) throw new SqlError('Those tables hold too much to query at once.');
   const fields = table.columns.slice(1, -3);
-  return {
+  const source: Source = {
     name: table.name,
     columns: table.columns,
     rows: grid.rows.map((r) => [r.name, ...fields.map((f) => blank(r.cells[f.column!])),
       r.projects.map((p) => p.name).sort().join(', ') || null, r.links.map((l) => l.name).join(', ') || null, r.id]),
   };
+  return { source, bytes: grid.bytes };
 }
 
 export type SqlResult = Output & { ms: number; tables: { name: string; columns: string[] }[] };
 
 const running = new Set<string>();
-/** Queries at once across everyone, which bounds the memory they can take together. */
-const MAX_RUNNING = 2;
+/** One query at a time across everyone, so the server only ever carries one query process. */
+const MAX_RUNNING = 1;
 
 /** Runs one SELECT over the account's own view of its tables. An empty string only lists them. */
 export async function runSql(account: string, input: string): Promise<SqlResult> {
@@ -164,14 +165,13 @@ export async function runSql(account: string, input: string): Promise<SqlResult>
     const listed = tables.map((t) => ({ name: t.name, columns: t.columns.map((c) => c.name) }));
     if (!sql) return { columns: [], rows: [], truncated: false, ms: 0, tables: listed };
     const sources: Source[] = [];
-    let rows = 0, chars = 0;
+    const budget = { rows: MAX_SOURCE_ROWS, bytes: MAX_SOURCE_BYTES };
     // Only the tables the query names are read.
     for (const t of tables.filter((t) => new RegExp(`(?<![a-z0-9_])${t.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9_])`, 'i').test(sql))) {
       check();
-      const source = await load(account, t, MAX_SOURCE_ROWS - rows);
-      rows += source.rows.length;
-      for (const row of source.rows) for (const v of row) chars += v?.length ?? 0;
-      if (chars > MAX_SOURCE_CHARS) throw new SqlError('Those tables hold too much to query at once.');
+      const { source, bytes } = await load(account, t, budget);
+      budget.rows -= source.rows.length;
+      budget.bytes -= bytes;
       sources.push(source);
     }
     check();
