@@ -28,7 +28,7 @@ const kind = z.enum(KIND_IDS as [Kind, ...Kind[]]);
 const options = z.array(z.string().trim().min(1).max(80)).max(50);
 const offset = z.number().int().min(0).max(100_000).default(0);
 export const queryGrid = z.object({table:id,offset, filters:z.array(filter).max(8).default([]), sortBy:z.union([id,z.literal('name')]).default('name'), descending:z.boolean().default(false),
-  project:z.string().min(1).max(80).optional(), pins:z.boolean().default(true)});
+  project:z.string().min(1).max(80).optional(), pins:z.boolean().default(true), row:id.optional()});
 export const projectQuery = z.object({project:z.string().min(1).max(80),offset});
 export const originalQuery = z.object({row:id});
 export const originalsQuery = z.object({kind:z.enum(['column','person_fields']),offset});
@@ -173,7 +173,8 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
   const cell = (column: string) => `(x.j->>${bind(column)}::text)`;
   const sql: string[] = [];
   // Links pinned by GitHub sync repeat the Tasks table.
-  if (!input.pins && table.slug === 'items') sql.push(String.raw`not coalesce(a.payload->>'kind'='link' and a.payload->>'text' ~* 'https://github\.com/[^/\s]+/[^/\s]+/(issues|pull)/[0-9]+', false)`);
+  // A link to one row shows it, whatever the table hides by default.
+  if (!input.pins && !input.row && table.slug === 'items') sql.push(String.raw`not coalesce(a.payload->>'kind'='link' and a.payload->>'text' ~* 'https://github\.com/[^/\s]+/[^/\s]+/(issues|pull)/[0-9]+', false)`);
   for (const f of input.filters) {
     let expr = 'r.name', type = COLUMN_KINDS.text;
     if (f.column !== 'name') {
@@ -225,6 +226,7 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
       ? `select v.row_id, jsonb_object_agg(c.mine,v.value) as j from base b join ${CELLS} v on v.row_id=b.id
           join mapped c on c.id=v.column_id where (not c.owner_only or b.account_id=$2) group by v.row_id`
       : `select v.row_id, jsonb_object_agg(v.column_id,v.value) as j from base b join ${CELLS} v on v.row_id=b.id group by v.row_id`;
+    if (input.row) where = `${where} and r.id=${bind(input.row)}`;
     const offsetBound = `${bind(String(input.offset))}::integer`;
     const {rows} = await client.query<{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:TableLink[],imported:boolean,own:boolean,source:RowSource|null}>(`
       with ${columnMap}
@@ -586,4 +588,24 @@ export async function listOriginals(account:string,input:z.infer<typeof original
     for (const m of matches) result[m.i]?.files.push({label:m.label,href:fileHref(m.board,m.file)});
   }
   return {entries:result,truncated:entries.length>50};
+}
+
+/** Where an old board address lands: the linked card's own row, else the table that has something in it. */
+export async function boardLanding(project: string, item?: string) {
+  const query = new URLSearchParams();
+  const db = pool();
+  const found = item ? (await db.query<{id:string;slug:string}>(`select r.id,t.slug from cork_tables.legacy_rows a
+    join cork_tables.rows r on r.id=a.id join cork_tables.tables t on t.id=r.table_id
+    where a.family='item' and a.scope=$1 and a.source_id=$2`,[project,item])).rows[0] : undefined;
+  if (found) query.set('table',found.slug);
+  else {
+    const has = (await db.query<{tasks:boolean;items:boolean;people:boolean}>(`select
+      exists(select 1 from public.cb_tasks where board_id=$1) as tasks,
+      exists(select 1 from public.cb_items where board_id=$1 and data->>'kind'<>'contact') as items,
+      exists(select 1 from public.cb_items where board_id=$1 and data->>'kind'='contact') as people`,[project])).rows[0];
+    query.set('table',has.tasks ? 'tasks' : has.items ? 'items' : has.people ? 'people' : 'tasks');
+  }
+  query.set('project',project);
+  if (found) query.set('row',found.id);
+  return `/tables?${query}`;
 }
