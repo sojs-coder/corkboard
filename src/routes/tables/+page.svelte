@@ -319,7 +319,7 @@
       {#if grid}
         <div class="sheet"><table class="sh grid"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{#if data.writable && !c.typeFixed}<button class="colhead" title={`${COLUMN_KINDS[c.type].label} column`} aria-label={`Set type of ${c.label}`} onclick={()=>typing=c}>{c.label}</button>{:else}{c.label}{/if}{#if c.feed}&nbsp;<span class="lbl">(feed)</span>{/if}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
           <tbody>{#each grid.rows as r (r.id)}<tr>
-            <td class="namecell">{#if current==='people' && data.writable}<input type="checkbox" aria-label={`Select ${r.name}`} value={r.name} bind:group={picked} />{/if}<input aria-label="Name" size={Math.min(24,Math.max(3,r.name.length))} readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /><button class="btn" aria-label={`Open ${r.name}`} title="Open" onclick={()=>opened=r.id}>{r.source?.fileId ? '⎙' : '⤢'}</button></td>
+            <td class="namecell"><span class="nameline">{#if current==='people' && data.writable}<input type="checkbox" aria-label={`Select ${r.name}`} value={r.name} bind:group={picked} />{/if}<input aria-label="Name" size={Math.min(24,Math.max(3,r.name.length))} readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /><button class="btn" aria-label={`Open ${r.name}`} title="Open" onclick={()=>opened=r.id}>{r.source?.fileId ? '⎙' : '⤢'}</button></span></td>
             {#each grid.columns as c (c.id)}{@const locked=!data.writable || c.feed || (r.imported && c.fixed) || !!r.locked?.includes(c.id)}
               <td><TableCell column={c} value={r.cells[c.id] ?? ''} readonly={locked} save={(value)=>change({op:'cell',row:r.id,column:c.id,value})} open={()=>{if (data.writable && r.source?.family==='task' && (c.slug==='people' || (c.fixed && c.slug.startsWith('legacy_')))) opened=r.id; else editing={row:r.id,name:r.name,column:c,value:r.cells[c.id] ?? '',readonly:locked};}} /></td>{/each}
             <td>{#each r.projects as p (p.id)}<div>{p.name} {#if data.writable && !r.imported}<button class="btn" disabled={busy} aria-label={`Remove from ${p.name}`} onclick={()=>change({op:'unshare',row:r.id,project:p.id})}>×</button>{/if}</div>{/each}
@@ -358,6 +358,9 @@
   .grid th, .grid td { padding-left:8px; padding-right:8px; }
   .linked-row { display:block; }
   .namecell { white-space:nowrap; }
+  .nameline { display:flex; align-items:center; gap:4px; }
+  .nameline > :global(*) { flex:none; }
+  .sheet .nameline > :global(input:not([type=checkbox])) { flex:0 1 auto; min-width:0; }
   @media (max-width:720px) { .projectbar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; } .projectbar > * { flex:none; } }
   .original { margin:0 16px 12px; padding:8px 12px; border:1px solid var(--rule); border-radius:6px; max-width:840px; }
   .original header { display:flex; justify-content:space-between; align-items:center; }
@@ -415,6 +418,7 @@
     .sh td { padding:2px 8px; vertical-align:middle; }
     .grid td { white-space:nowrap; height:36px; }
     .grid tr > :first-child { max-width:140px; }
+    .nameline { max-width:128px; }
     .sheet :global(input) { max-width:120px; min-height:30px; padding:0; border:0; text-overflow:ellipsis; }
     .sheet :global(input[type=checkbox]) { min-width:18px; min-height:18px; }
     .grid th, .grid td { padding-left:6px; padding-right:6px; }
