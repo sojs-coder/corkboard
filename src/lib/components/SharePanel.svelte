@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import type { BoardInfo, MemberInfo, ShareCodeInfo } from "#lib/accounts/boards";
   import { send } from "./api";
+  import { page } from "$app/state";
 
   let {
     board: initialBoard,
@@ -31,7 +32,9 @@
 
   const isOwner = $derived(board.role === "owner");
   const base = $derived(`/api/boards/${encodeURIComponent(board.id)}`);
-  const boardHref = $derived(`/b/${encodeURIComponent(board.id)}`);
+  // With tables installed a board is called a project.
+  const noun = $derived(page.data.hasTables ? "project" : "board");
+  const boardHref = $derived(page.data.hasTables ? `/tables?project=${encodeURIComponent(board.id)}` : `/b/${encodeURIComponent(board.id)}`);
   const when = (iso: string) => new Date(iso).toLocaleString();
 
   const run = async (fn: () => Promise<void>) => {
@@ -85,7 +88,7 @@
     });
 
   const removeMember = (m: MemberInfo) => {
-    if (!confirm(`Take ${m.email} off this board? They won't see it any more.`)) return;
+    if (!confirm(`Take ${m.email} off this ${noun}? They won't see it any more.`)) return;
     run(async () => {
       await send("DELETE", `${base}/members/${encodeURIComponent(m.accountId)}`);
       await reload();
@@ -123,17 +126,17 @@
 
 <div class="account-card">
   <p>
-    <a href={boardHref}>← Back to the board</a>
+    <a href={boardHref}>← Back to the {noun}</a>
   </p>
   <h1 class="share-title">{board.name}</h1>
-  <p class="account-muted">{isOwner ? "You own this board." : "Shared with you. You can change what's on it."}</p>
+  <p class="account-muted">{isOwner ? `You own this ${noun}.` : "Shared with you. You can change what's on it."}</p>
 
   {#if error}<p class="login-error" role="alert">{error}</p>{/if}
 
   {#if isOwner}
     <h2>Share codes</h2>
     <p class="account-muted">
-      Anyone with an account who enters a code can see and change this board until the code expires or you
+      Anyone with an account who enters a code can see and change this {noun} until the code expires or you
       revoke it. Revoking a code doesn't take anyone off; remove them below.
     </p>
 
@@ -211,14 +214,14 @@
         rename();
       }}
     >
-      <input bind:value={name} maxlength={80} aria-label="Board name" />
+      <input bind:value={name} maxlength={80} aria-label={`${noun} name`} />
       <button disabled={busy || !name.trim() || name.trim() === board.name}>Save</button>
     </form>
 
     <h2>GitHub</h2>
     <p class="account-muted">
       Repos (<code>owner/repo</code>: every open issue and PR) or orgs (<code>org</code>: open issues and PRs, drafts
-      included, that you opened or are assigned, plus PRs waiting on your review), or <code>@me</code> for all of that across GitHub, one per line. <strong>Sync GitHub</strong> on the board pins them as links; each person syncs with
+      included, that you opened or are assigned, plus PRs waiting on your review), or <code>@me</code> for all of that across GitHub, one per line. <strong>Sync GitHub</strong> on the {noun} pins them as links; each person syncs with
       their own token from the Account page.
     </p>
     <form
@@ -233,11 +236,11 @@
     </form>
 
     <h2>Delete</h2>
-    <p class="account-muted">Deletes the board and everything on it, for everyone it's shared with.</p>
-    <button class="share-danger" disabled={busy} onclick={remove}>Delete this board</button>
+    <p class="account-muted">Deletes the {noun} and everything on it, for everyone it's shared with.</p>
+    <button class="share-danger" disabled={busy} onclick={remove}>Delete this {noun}</button>
   {:else}
     <h2>Leave</h2>
-    <p class="account-muted">Takes this board off your list. The owner and others keep it.</p>
-    <button class="share-danger" disabled={busy} onclick={leave}>Leave this board</button>
+    <p class="account-muted">Takes this {noun} off your list. The owner and others keep it.</p>
+    <button class="share-danger" disabled={busy} onclick={leave}>Leave this {noun}</button>
   {/if}
 </div>
