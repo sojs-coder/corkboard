@@ -14,7 +14,6 @@ import { deleteGoogleCopy } from '../google/tasks';
 import { placeNew } from '../mcp/board';
 import { BoardDbStore } from '../store/account';
 import { cleanNewItem } from '../validate';
-import { defaultBoard } from './boards';
 import { afterTaskChange } from './taskHooks';
 import { ensureFeedTables } from './feeds/schema';
 
@@ -312,8 +311,13 @@ export async function writeGrid(account: string, m: z.infer<typeof mutateGrid>) 
     const state=(await db.query<{mode:string}>("select mode from cork_tables.release_state where singleton and mode<>'disabled' for share")).rows[0];
     if (state && (await db.query('select 1 from public.cb_accounts where id=$1 for key share',[account])).rowCount)
       result=await writeGridInTransaction(db,account,m,state.mode==='live',hooks);
-    await db.query('commit');
-  } catch (err) { await db.query('rollback'); throw err; }
+    // A refused write leaves nothing behind.
+    await db.query(result ? 'commit' : 'rollback');
+  } catch (err) {
+    await db.query('rollback');
+    if (err instanceof Refused) return;
+    throw err;
+  }
   finally { db.release(); }
   for (const run of hooks) await run();
   return result;
@@ -324,6 +328,7 @@ async function setType(db:PoolClient,column:string,type:Kind,choices:string[]) {
 }
 async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typeof mutateGrid>,live:boolean,hooks:(()=>Promise<unknown>)[]) {
   await ensureFeedTables();
+  let tags:{column:string;options:string[]}|undefined;
   if (m.op === 'cell') {
     const table = (await db.query<{table_id:string}>(`select r.table_id from cork_tables.rows r where r.id=$1 and (r.account_id=$2
       or exists (select 1 from cork_tables.legacy_access g where g.row_id=r.id and g.account_id=$2))`,[m.row,account])).rows[0];
@@ -337,9 +342,9 @@ async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typ
     const value = COLUMN_KINDS[column.type].clean(m.value,column.options);
     if (value === null) return;
     m = {op:'cell',row:m.row,column:column.id,value};
-    // A new tag becomes one of the column's choices.
-    const added = column.type==='multi' ? parseItems(value).filter(x=>!column.options.includes(x)) : [];
-    if (added.length) await setType(db,column.id,column.type,[...column.options,...added].slice(0,50));
+    // A new tag becomes one of the column's choices, only for the table's owner and only once the cell is saved.
+    const added = owner===account && column.type==='multi' ? parseItems(value).filter(x=>!column.options.includes(x)) : [];
+    if (added.length) tags={column:column.id,options:[...column.options,...added].slice(0,50)};
   }
   if (m.op === 'column_type') {
     const column = (await tableColumns(db,account,m.table)).find(c=>c.id===m.column);
@@ -359,7 +364,11 @@ async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typ
   // and the Google/GitHub sync hooks see one record.
   if ('row' in m) {
     const source = await importedSource(db,account,m.row);
-    if (source) return live ? writeImported(db,account,source,m,hooks) : undefined;
+    if (source) {
+      const saved = live ? await writeImported(db,account,source,m,hooks) : undefined;
+      if (saved && tags) await setType(db,tags.column,'multi',tags.options);
+      return saved;
+    }
     if ((await db.query('select 1 from cork_tables.legacy_rows where id=$1',[m.row])).rowCount) return;
   }
   if (m.op==='link') {
@@ -402,8 +411,12 @@ async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typ
       return made;
     }
     case 'rename': return (await db.query(`update cork_tables.rows set name=$3,updated_at=now() where id=$1 and account_id=$2 returning id`,[m.row,account,m.name])).rows[0];
-    case 'cell': return (await db.query(`insert into cork_tables.cells(row_id,column_id,table_id,value) select r.id,c.id,r.table_id,$4 from cork_tables.rows r join cork_tables.columns c using(table_id)
+    case 'cell': {
+      const saved = (await db.query(`insert into cork_tables.cells(row_id,column_id,table_id,value) select r.id,c.id,r.table_id,$4 from cork_tables.rows r join cork_tables.columns c using(table_id)
       where r.id=$1 and c.id=$2 and r.account_id=$3 on conflict (row_id,column_id) do update set value=excluded.value returning row_id as id`,[m.row,m.column,account,m.value])).rows[0];
+      if (saved && tags) await setType(db,tags.column,'multi',tags.options);
+      return saved;
+    }
     case 'project': return (await db.query(`insert into cork_tables.project_rows(project_id,row_id) select p.project_id,r.id from cork_tables.rows r join cork_tables.project_members p on p.account_id=r.account_id
       where r.id=$1 and p.project_id=$2 and r.account_id=$3 on conflict do nothing returning row_id as id`,[m.row,m.project,account])).rows[0];
     case 'unshare': return (await db.query(`delete from cork_tables.project_rows p using cork_tables.rows r
@@ -429,17 +442,33 @@ async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typ
 }
 
 async function addItem(db:PoolClient,account:string,kind:'contact'|'note',name:string,project?:string) {
-  const board = project ?? await defaultBoard(account);
+  // With no project chosen, only a project nobody else is on: a new row never becomes visible to others by default.
+  const board = project ?? (await privateProject(account,db))?.id;
   if (!board) return;
   const sourceId = randomUUID();
-  const item = cleanNewItem(placeNew(await new BoardDbStore(pool(),board).getBoard(),sourceId,{kind,text:name}));
+  // Read on this connection: the pool may have none to spare while writes are in flight.
+  const items = (await db.query<{data:Item}>('select data from public.cb_items where board_id=$1',[board])).rows.map(r=>r.data);
+  const item = cleanNewItem(placeNew({items,links:[]},sourceId,{kind,text:name}));
   if (!item) return;
   const saved = await db.query(`insert into public.cb_items(board_id,id,data) select board_id,$3,$4::jsonb from public.cb_board_members
     where board_id=$1 and account_id=$2 for key share returning id`,[board,account,sourceId,JSON.stringify(item)]);
   if (!saved.rowCount) return;
   return (await db.query<{id:string}>("select id from cork_tables.legacy_rows where family='item' and scope=$1 and source_id=$2",[board,sourceId])).rows[0];
 }
-/** Table-only values block a source delete, so they go first, in the same transaction. */
+/** The oldest project the account owns alone, if any. */
+export async function privateProject(account:string,db:Pick<PoolClient,'query'>=pool()) {
+  return (await db.query<{id:string;name:string}>(`select b.id,b.name from public.cb_boards b
+    join public.cb_board_members m on m.board_id=b.id and m.account_id=$1 and m.role='owner'
+    where b.task_id is null and not exists (select 1 from public.cb_board_members o where o.board_id=b.id and o.account_id<>$1)
+    order by b.created_at,b.id limit 1`,[account])).rows[0];
+}
+/** Thrown to roll back a write that could only half happen. */
+class Refused extends Error {}
+/**
+ * The source record is locked, then the membership that allows the delete, both
+ * until commit. Only the row's owner may discard its table-only values; for
+ * anyone else they block the delete, as on the other delete paths.
+ */
 async function deleteRow(db:PoolClient,account:string,row:string,live:boolean,hooks:(()=>Promise<unknown>)[]) {
   const source = await importedSource(db,account,row);
   if (!source) {
@@ -447,17 +476,26 @@ async function deleteRow(db:PoolClient,account:string,row:string,live:boolean,ho
     return (await db.query('delete from cork_tables.rows where id=$1 and account_id=$2 returning id',[row,account])).rows[0];
   }
   if (!live) return;
-  await db.query('delete from cork_tables.cells v using cork_tables.columns c where v.column_id=c.id and c.position=0 and v.row_id=$1',[row]);
-  await db.query("delete from cork_tables.links where source_kind='native' and (from_row=$1 or to_row=$1)",[row]);
+  const locked = source.family==='task'
+    ? await db.query<{board:string|null}>('select board_id as board from public.cb_tasks where account_id=$1 and id=$2 for update',[source.scope,source.source_id])
+    : await db.query<{board:string|null}>('select board_id as board from public.cb_items where board_id=$1 and id=$2 for update',[source.scope,source.source_id]);
+  if (!locked.rows[0]) return;
+  const board = locked.rows[0].board;
+  if (board) {
+    if (!(await db.query('select 1 from public.cb_board_members where board_id=$1 and account_id=$2 for key share',[board,account])).rowCount) return;
+  } else if (source.scope!==account) return;
+  if ((await db.query('select 1 from cork_tables.rows where id=$1 and account_id=$2',[row,account])).rowCount) {
+    await db.query('delete from cork_tables.cells v using cork_tables.columns c where v.column_id=c.id and c.position=0 and v.row_id=$1',[row]);
+    await db.query("delete from cork_tables.links where source_kind='native' and (from_row=$1 or to_row=$1)",[row]);
+  }
   if (source.family==='task') {
     const task = await getTask(account,source.source_id,db);
-    if (!task || !(await deleteTask(account,source.source_id,db))) return;
+    if (!task || !(await deleteTask(account,source.source_id,db))) throw new Refused();
     hooks.push(()=>deleteGoogleCopy(task));
     return {id:row};
   }
-  const gone = (await db.query<{data:Item}>(`delete from public.cb_items i using public.cb_board_members m
-    where m.board_id=i.board_id and m.account_id=$2 and i.board_id=$1 and i.id=$3 returning i.data`,[source.scope,account,source.source_id])).rows[0];
-  if (!gone) return;
+  const gone = (await db.query<{data:Item}>('delete from public.cb_items where board_id=$1 and id=$2 returning data',[source.scope,source.source_id])).rows[0];
+  if (!gone) throw new Refused();
   const fileId = gone.data.fileId;
   if (fileId) hooks.push(()=>new BoardDbStore(pool(),source.scope).deleteFile(fileId));
   return {id:row};
