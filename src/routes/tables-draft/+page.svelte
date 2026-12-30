@@ -3,6 +3,7 @@
   import FeedPanel from '#lib/components/FeedPanel.svelte';
   import { send } from '#lib/components/api';
   import { invalidateAll } from '$app/navigation';
+  import { recordText } from '#lib/accounts/cellText';
   import type { PageProps } from './$types';
   let {data}: PageProps = $props();
   type Filter = {column:string; op:'contains'|'equals'|'blank'; value:string};
@@ -13,7 +14,7 @@
   type OriginalKind = 'column'|'person_fields';
   // Set by the app itself; editing them here would break files, types or sync.
   const fixed = ['kind','file_id','file_name','people','source'];
-  type Grid = {columns:{id:string,label:string,slug:string,feed:boolean}[]; rows:{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:Link[],imported:boolean}[]; truncated:boolean};
+  type Grid = {columns:{id:string,label:string,slug:string,feed:boolean}[]; rows:{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:Link[],imported:boolean,locked?:string[]}[]; truncated:boolean};
   let pageOffset=$state(0), projectOffset=$state(0), originalOffset=$state(0);
   let original=$state<Original>(), originals=$state<Originals>(), originalsKind=$state<OriginalKind>(), detailError=$state('');
   let detailSeq=0;
@@ -125,10 +126,10 @@
           {#each original.files as file}<li><a href={file.href}>{file.label}</a></li>{/each}
           {#each attachmentLinks(original) as file}<li><a href={file.url} target="_blank" rel="noreferrer">{file.name}</a></li>{/each}
         </ul>{/if}
-        <pre>{JSON.stringify(original.payload,null,2)}</pre>
+        <pre>{recordText(original.payload)}</pre>
       {:else if originals && originalsKind}
         {#each originals.entries as e}<details><summary>{(e.payload as {name?:string}|null)?.name ?? e.key}</summary>
-          {#each e.files as file}<a href={file.href}>{file.label}</a>{/each}<pre>{JSON.stringify(e.payload,null,2)}</pre></details>{:else}<p>No originals in this view.</p>{/each}
+          {#each e.files as file}<a href={file.href}>{file.label}</a>{/each}<pre>{recordText(e.payload)}</pre></details>{:else}<p>No originals in this view.</p>{/each}
         {#if originalOffset>0}<button class="btn" onclick={()=>originalsKind && inspectOriginals(originalsKind,originalOffset-50)}>Previous</button>{/if}
         {#if originals.truncated}<button class="btn" onclick={()=>originalsKind && inspectOriginals(originalsKind,originalOffset+50)}>Next</button>{/if}
       {:else if !detailError}<p role="status">Loading originals</p>{/if}
@@ -184,7 +185,7 @@
         <div class="sheet"><table class="sh grid"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{c.label}{#if c.feed}&nbsp;<span class="lbl">(feed)</span>{/if}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
           <tbody>{#each grid.rows as r (r.id)}<tr>
             <td><input aria-label="Name" readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /></td>
-            {#each grid.columns as c (c.id)}<td><input aria-label={c.label} readonly={!data.writable || c.feed || (r.imported && fixed.includes(c.slug))} value={r.cells[c.id] ?? ''} onchange={(e)=>change({op:'cell',row:r.id,column:c.id,value:e.currentTarget.value})} /></td>{/each}
+            {#each grid.columns as c (c.id)}<td><input aria-label={c.label} readonly={!data.writable || c.feed || (r.imported && fixed.includes(c.slug)) || r.locked?.includes(c.id)} value={r.cells[c.id] ?? ''} onchange={(e)=>change({op:'cell',row:r.id,column:c.id,value:e.currentTarget.value})} /></td>{/each}
             <td>{#each r.projects as p (p.id)}<div>{p.name} {#if data.writable && !r.imported}<button class="btn" disabled={busy} aria-label={`Remove from ${p.name}`} onclick={()=>change({op:'unshare',row:r.id,project:p.id})}>×</button>{/if}</div>{/each}
               {#if data.writable && !r.imported}{#if projectRow === r.id}
                 <form onsubmit={async(e)=>{e.preventDefault();if(await change({op:'project',row:r.id,project})) projectRow='';}}>

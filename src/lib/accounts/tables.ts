@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { cleanContact, cleanPatch, isId } from '../validate';
 import type { Contact, Item } from '../types';
 import { liftTodo } from './todos';
+import { parseStructured, structuredText } from './cellText';
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { cleanTaskInput, createTask, updateTask } from './sheets';
@@ -55,10 +56,10 @@ export async function gridProjects(account: string) {
 }
 /** Membership is checked in the same statement that reads shared rows. */
 export async function readProjectGrid(account: string, project: string, offset = 0) {
-  const {rows} = await pool().query<{id:string;name:string;rows:{id:string;name:string;fields:{label:string;value:string}[]; imported:boolean; links:TableLink[]}[]}>(`
+  const {rows} = await pool().query<{id:string;name:string;rows:{id:string;name:string;fields:{label:string;value:string;slug?:string}[]; imported:boolean; links:TableLink[]}[]}>(`
     select p.id,p.name,coalesce((select jsonb_agg(to_jsonb(item)) from (
       select r.id,r.name, (a.id is not null) as imported, coalesce((select jsonb_agg(
-        jsonb_build_object('label',c.label,'value',v.value) order by c.position,c.id)
+        jsonb_build_object('label',c.label,'slug',c.slug,'value',v.value) order by c.position,c.id)
         from cork_tables.all_cells v join cork_tables.all_columns c on c.id=v.column_id where v.row_id=r.id and (not c.owner_only or r.account_id=$1)
       ),'[]'::jsonb) as fields,
       coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id)
@@ -76,6 +77,10 @@ export async function readProjectGrid(account: string, project: string, offset =
     from cork_tables.projects p join cork_tables.project_members m on m.project_id=p.id
     where p.id=$2 and m.account_id=$1`,[account,project,offset]);
   const result = rows[0];
+  if (result) {
+    await showStructured(account, result.rows.flatMap(r=>r.fields.map(f=>({slug:f.slug ?? '',imported:r.imported,value:f.value,set:(t:string)=>{f.value=t;}}))));
+    for (const r of result.rows) { r.fields=r.fields.filter(f=>f.value!==''); for (const f of r.fields) delete f.slug; }
+  }
   return result ? {...result, truncated:result.rows.length>100, rows:result.rows.slice(0,100)} : null;
 }
 export async function findLinkTargets(account: string, row: string, term: string) {
@@ -86,6 +91,20 @@ export async function findLinkTargets(account: string, row: string, term: string
       and not exists(select 1 from cork_tables.all_links l where l.from_row=$2 and l.to_row=r.id)
     order by r.name,t.label,r.id limit 20`,[account,row,term]);
   return rows;
+}
+type Cell = {slug:string; imported:boolean; value:string; set:(text:string)=>void};
+/** Lists and links are stored as JSON; show words. Returns the cells it changed, which are not typeable. */
+async function showStructured(account: string, cells: Cell[]) {
+  const found = cells.flatMap(c=>{
+    const v = c.imported && (c.slug==='people' || c.slug.startsWith('legacy_')) ? parseStructured(c.value) : null;
+    return v ? [{c,v}] : [];
+  });
+  const ids = [...new Set(found.flatMap(({v})=>Array.isArray(v) ? v.filter((x):x is string=>typeof x==='string') : []))];
+  const names = new Map(ids.length ? (await pool().query<{id:string;name:string}>(`select i.id, left(split_part(coalesce(i.data->>'text',''), E'\\n', 1),120) as name
+    from public.cb_items i join public.cb_board_members m on m.board_id=i.board_id where m.account_id=$1 and i.id=any($2)`,[account,ids])).rows
+    .filter(r=>r.name).map(r=>[r.id,r.name] as const) : []);
+  for (const {c,v} of found) c.set(structuredText(v,names));
+  return found.map(f=>f.c);
 }
 export async function readGrid(account: string, input: z.infer<typeof queryGrid>) {
   const db = pool();
@@ -129,7 +148,10 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
       from cork_tables.rows r left join cork_tables.legacy_rows a on a.id=r.id
       where r.table_id=$1 and r.account_id=$2 and ${rowVisible('r','$2')} ${sql.length ? `and ${sql.join(' and ')}` : ''}
       order by ${sortExpr} ${input.descending ? 'desc' : 'asc'} nulls last, r.id limit 201 offset ${offsetParam}`,params);
-    return {columns, rows:rows.slice(0,200), truncated:rows.length>200};
+    const shown = rows.slice(0,200) as ((typeof rows)[number] & {locked?:string[]})[];
+    await showStructured(account, shown.flatMap(r=>columns.flatMap(c=>r.cells[c.id] ? [{slug:c.slug,imported:r.imported,value:r.cells[c.id],
+      set:(t:string)=>{r.cells[c.id]=t; (r.locked??=[]).push(c.id);}}] : [])));
+    return {columns, rows:shown, truncated:rows.length>200};
   } finally {
     try { await client.query('rollback'); client.release(); } catch { client.release(true); }
   }
