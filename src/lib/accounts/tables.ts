@@ -104,11 +104,17 @@ export async function readProjectGrid(account: string, project: string, offset =
   return result ? {...result, truncated:result.rows.length>100, rows:result.rows.slice(0,100)} : null;
 }
 export async function findLinkTargets(account: string, row: string, term: string) {
+  // Your own rows link to each other. On a shared board, any member may also tie
+  // one card to another on it, the same pair the link write accepts.
   const {rows} = await pool().query<{id:string;name:string;table:string}>(`
-    select r.id,r.name,t.label as "table" from cork_tables.rows r join cork_tables.tables t on t.id=r.table_id
-    where r.account_id=$1 and ${rowVisible('r','$1')} and r.id<>$2 and strpos(lower(r.name),lower($3))>0
-      and exists(select 1 from cork_tables.rows origin where origin.id=$2 and origin.account_id=$1 and ${rowVisible('origin','$1')})
-      and not exists(select 1 from cork_tables.all_links l where l.from_row=$2 and l.to_row=r.id)
+    select r.id,r.name,t.label as "table" from cork_tables.rows origin
+    join cork_tables.rows r on r.id<>origin.id join cork_tables.tables t on t.id=r.table_id
+    where origin.id=$2 and ${rowVisible('origin','$1')} and ${rowVisible('r','$1')} and strpos(lower(r.name),lower($3))>0
+      and ((origin.account_id=$1 and r.account_id=$1) or exists (
+        select 1 from cork_tables.legacy_rows o join cork_tables.legacy_rows x on x.family='item' and x.scope=o.scope
+        join public.cb_board_members m on m.board_id=o.scope and m.account_id=$1
+        where o.id=origin.id and o.family='item' and x.id=r.id))
+      and not exists(select 1 from cork_tables.all_links l where l.from_row=origin.id and l.to_row=r.id)
     order by r.name,t.label,r.id limit 20`,[account,row,term]);
   return rows;
 }
@@ -149,6 +155,8 @@ const asNumber = (e: string) => String.raw`case when ${e} ~ '^\s*[+-]?\$?\s*([0-
 const asDate = (e: string) => String.raw`case when ${e} ~ '^\d{4}-\d{2}-\d{2}' then left(${e},10) end`;
 // Matches what the checkbox type's clean() accepts as ticked.
 const asChecked = (e: string) => `coalesce(lower(btrim(${e})) in ('true','yes','1'),false)`;
+/** Tables where "All projects" also lists rows shared by other members. Custom tables stay the owner's. */
+const SHARED_TABLES = ['people','items','tasks','quick_notes'];
 export async function readGrid(account: string, input: z.infer<typeof queryGrid>) {
   const db = pool();
   await ensureFeedTables();
@@ -158,11 +166,11 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
   const columns = await tableColumns(db,account,input.table);
   const params: unknown[] = [input.table,account];
   const bind = (v: unknown) => { params.push(v); return `$${params.length}`; };
-  // A project's rows can belong to several members' tables; their columns match by slug.
-  const cell = (column: string) => input.project
-    ? `(select v.value from ${CELLS} v join cork_tables.all_columns c on c.id=v.column_id where v.row_id=r.id and (not c.owner_only or r.account_id=$2)
-        and c.slug=(select slug from cork_tables.all_columns where id=${bind(column)} limit 1) limit 1)`
-    : `(select value from ${CELLS} v where row_id=r.id and column_id=${bind(column)})`;
+  // Rows can belong to several members' tables, in a chosen project or across all of them.
+  const everywhere = !input.project && SHARED_TABLES.includes(table.slug);
+  const wide = !!input.project || everywhere;
+  // Cells are gathered once into x, keyed by this table's column ids.
+  const cell = (column: string) => `(x.j->>${bind(column)}::text)`;
   const sql: string[] = [];
   // Links pinned by GitHub sync repeat the Tasks table.
   if (!input.pins && table.slug === 'items') sql.push(String.raw`not coalesce(a.payload->>'kind'='link' and a.payload->>'text' ~* 'https://github\.com/[^/\s]+/[^/\s]+/(issues|pull)/[0-9]+', false)`);
@@ -200,30 +208,39 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
   const client = await db.connect();
   try {
     await client.query('begin read only');
-    await client.query("set local statement_timeout = '2s'");
-    const mine = `r.table_id=$1 and r.account_id=$2 and ${rowVisible('r','$2')}`;
-    const cells = input.project
-      ? `(select jsonb_object_agg(m.id,v.value) from ${CELLS} v join cork_tables.all_columns c on c.id=v.column_id
-          join cork_tables.all_columns m on m.table_id=$1 and m.slug=c.slug where v.row_id=r.id and (not c.owner_only or r.account_id=$2))`
-      : `(select jsonb_object_agg(c.column_id,c.value) from ${CELLS} c where c.row_id=r.id)`;
-    let where = mine;
-    if (input.project) {
-      const bound = bind(input.project);
-      where = `r.table_id in (select id from cork_tables.tables where slug=(select slug from cork_tables.tables where id=$1))
-        and exists (select 1 from cork_tables.project_rows pr join cork_tables.project_members m on m.project_id=pr.project_id
-          where pr.row_id=r.id and pr.project_id=${bound} and m.account_id=$2) and ${rowVisible('r','$2')}`;
-    }
+    await client.query("set local statement_timeout = '5s'");
+    const peers = `(select id from cork_tables.tables where slug=(select slug from cork_tables.tables where id=$1))`;
+    let where = `r.table_id=$1 and r.account_id=$2 and ${rowVisible('r','$2')}`;
+    // The same test the project view uses: the row is on a project this account belongs to.
+    const inProject = (which: string) => `exists (select 1 from cork_tables.project_rows pr join cork_tables.project_members m on m.project_id=pr.project_id
+      where pr.row_id=r.id and m.account_id=$2 ${which})`;
+    if (input.project) where = `r.table_id in ${peers} and ${inProject(`and pr.project_id=${bind(input.project)}`)} and ${rowVisible('r','$2')}`;
+    else if (everywhere) where = `r.table_id in ${peers} and (r.account_id=$2 or ${inProject('')}) and ${rowVisible('r','$2')}`;
+    // Other members' columns match ours by slug. The cell views are costly, so they
+    // are read once for all the rows, never once per row.
+    const columnMap = wide ? `theirs as materialized (select id,slug,owner_only from cork_tables.all_columns where table_id in ${peers}),
+      mapped as materialized (select c.id,c.owner_only,m.id as mine from theirs c
+        join cork_tables.all_columns m on m.table_id=$1 and m.slug=c.slug),` : '';
+    const gathered = wide
+      ? `select v.row_id, jsonb_object_agg(c.mine,v.value) as j from base b join ${CELLS} v on v.row_id=b.id
+          join mapped c on c.id=v.column_id where (not c.owner_only or b.account_id=$2) group by v.row_id`
+      : `select v.row_id, jsonb_object_agg(v.column_id,v.value) as j from base b join ${CELLS} v on v.row_id=b.id group by v.row_id`;
     const offsetBound = `${bind(String(input.offset))}::integer`;
-    const {rows} = await client.query<{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:TableLink[],imported:boolean,own:boolean,source:RowSource|null}>(`select r.id,r.name,(a.id is not null) as imported, (r.account_id=$2) as own,
+    const {rows} = await client.query<{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:TableLink[],imported:boolean,own:boolean,source:RowSource|null}>(`
+      with ${columnMap}
+      base as materialized (select r.id,r.account_id from cork_tables.rows r where ${where}),
+      x as materialized (${gathered})
+      select r.id,r.name,(a.id is not null) as imported, (r.account_id=$2) as own,
       case when a.id is null then null else jsonb_strip_nulls(jsonb_build_object('family',a.family,'id',a.source_id,
         'board',case when a.family='item' then a.scope else a.payload->>'board_id' end,
         'kind',a.payload->>'kind','fileId',a.payload->>'fileId','fileName',a.payload->>'fileName',
         'github',a.payload->'github','attachments',a.payload->'attachments')) end as source,
-      coalesce(${cells},'{}'::jsonb) as cells,
+      coalesce(x.j,'{}'::jsonb) as cells,
       coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name)) from cork_tables.project_rows pr join cork_tables.projects p on p.id=pr.project_id join cork_tables.project_members pm on pm.project_id=p.id and pm.account_id=$2 where pr.row_id=r.id),'[]'::jsonb) as projects,
       coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id) from cork_tables.all_links l join cork_tables.rows t on t.id=l.to_row where l.from_row=r.id and (t.account_id=$2 or l.source_kind in ('task','board')) and ${rowVisible('t','$2')}),'[]'::jsonb) as links
-      from cork_tables.rows r left join cork_tables.legacy_rows a on a.id=r.id
-      where ${where} ${sql.length ? `and ${sql.join(' and ')}` : ''}
+      from base b join cork_tables.rows r on r.id=b.id left join cork_tables.legacy_rows a on a.id=r.id
+        left join x on x.row_id=r.id
+      ${sql.length ? `where ${sql.join(' and ')}` : ''}
       order by ${order}, r.id limit 201 offset ${offsetBound}`,params);
     const shown = rows.slice(0,200) as ((typeof rows)[number] & {locked?:string[]})[];
     await showStructured(account, shown.flatMap(r=>columns.flatMap(c=>r.cells[c.id] ? [{fixed:r.imported && c.fixed,many:!!COLUMN_KINDS[c.type].many,value:r.cells[c.id],
