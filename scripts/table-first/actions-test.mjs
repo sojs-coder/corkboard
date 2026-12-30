@@ -92,6 +92,18 @@ try {
   const burst = await Promise.all(Array.from({length:25},(_,i)=>op(out,{op:'add',table:to.items,name:`Burst ${i}`})));
   assert.deepEqual([...new Set(burst.map(r=>r.status))],[200]);
 
+  // A merge that can't remove a copy changes nothing at all.
+  const third = (await call('/api/boards',{cookie:a.cookie,body:{name:'Third'}})).data.id;
+  for (const name of ['Bo One','Bo Two']) assert.equal((await op(a,{op:'add',table:ta.people,name,project:third})).status,200);
+  const bos = (await grid(a,ta.people,{project:third})).data.rows;
+  for (const r of bos) assert.equal((await op(a,{op:'cell',row:r.id,column:secret,value:'kept'})).status,200);
+  assert.equal((await call('/api/people/merge',{cookie:a.cookie,body:{names:['Bo One','Bo Two'],keep:'Bo One',board:third}})).status,409);
+  assert.deepEqual(names(await grid(a,ta.people,{project:third})),['Bo One','Bo Two']);
+  for (const r of bos) assert.equal((await op(a,{op:'cell',row:r.id,column:secret,value:''})).status,200);
+  assert.equal((await call('/api/people/merge',{cookie:a.cookie,body:{names:['Bo One','Bo Two'],keep:'Bo One',board:third}})).status,200);
+  assert.deepEqual(names(await grid(a,ta.people,{project:third})),['Bo One']);
+  await db.query('delete from cb_items where board_id=$1',[third]);
+
   // Merge, link, unlink.
   assert.equal((await call('/api/people/merge',{cookie:a.cookie,body:{names:['Ada Fixture','Ada F'],keep:'Ada Fixture',board:project}})).status,200);
   assert.deepEqual(names(await grid(a,ta.people,{project})),['Ada Fixture']);
