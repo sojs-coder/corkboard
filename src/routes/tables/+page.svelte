@@ -98,6 +98,11 @@
   function setScope(id:string) { scope = id; pick(active); address(); void refresh(); }
   const current = $derived(data.tables.find(t=>t.id===active)?.slug);
   const scoped = $derived(data.projects.find(p=>p.id===scope));
+  // Said before anything is added, so nobody is surprised by who can see it.
+  const destination = $derived(scoped
+    ? `Adds to ${scoped.name}${scoped.others ? `, shared: ${scoped.others} other ${scoped.others===1 ? 'person' : 'people'} can see it` : ', only you'}.`
+    : current==='tasks' ? 'Adds a task only you can see.'
+    : data.ownProject ? `Adds to ${data.ownProject.name}, only you.` : 'Every project you own is shared. Choose one first.');
   const openedRow = $derived(grid?.rows.find(r=>r.id===opened));
   $effect(() => { if (!picked.includes(keep)) keep = picked[0] ?? ''; });
   async function act(work:()=>Promise<unknown>) {
@@ -111,17 +116,30 @@
     void act(async()=>{ const made = await send('POST','/api/boards',{name}) as {id:string}; await invalidateAll(); setScope(made.id); });
   };
   const syncGithub = () => act(()=>send('POST',`/api/boards/${encodeURIComponent(scope)}/github`));
-  const mergePicked = () => {
-    if (!confirm(`Merge ${picked.join(', ')} into "${keep}"?`)) return;
-    void act(async()=>{ await send('POST','/api/people/merge',{names:picked,keep}); picked=[]; });
+  // With a project chosen, a merge stays inside it. Without one it reaches every project, so say which.
+  const mergePicked = () => void act(async()=>{
+    const names = [...picked], into = keep, board = scope || undefined;
+    let reach = `Only contacts in ${scoped?.name} change.`;
+    if (!board) {
+      const found = await send('POST','/api/people/merge',{names,preview:true}) as {cards:number;projects:string[]};
+      reach = `This changes ${found.cards} contact cards in every project that has these names, shared ones included: ${found.projects.join(', ')}. Your tasks and People values that use these names change too.`;
+    }
+    if (!confirm(`Merge ${names.join(', ')} into "${into}"?\n\n${reach}`)) return;
+    await send('POST','/api/people/merge',{names,keep:into,board}); picked=[];
+  });
+  const mergeDuplicates = () => {
+    const where = scoped ? `in ${scoped.name}` : 'in every project you belong to, shared ones included';
+    if (confirm(`Merge contact cards that share a name ${where}? Each project keeps one card per name.`)) void act(()=>send('POST','/api/people/merge',{board:scope || undefined}));
   };
-  const mergeDuplicates = () => { if (confirm('Merge contacts that have the same name in one project?')) void act(()=>send('POST','/api/people/merge')); };
   /** Each file becomes an Items row, in the chosen project or the default one. */
   function upload(files:FileList|null) {
-    const board = scope || data.defaultProject;
-    if (!files?.length || !board) return;
+    const board = scope || data.ownProject?.id;
+    if (!files?.length) return;
+    if (!board) { error='Choose a project for the file first.'; return; }
+    // Copied now: the input is cleared as soon as this returns.
+    const chosen=[...files];
     void act(async()=>{
-      for (const f of files) {
+      for (const f of chosen) {
         const body = new FormData(); body.append('file',f);
         const res = await fetch(`/api/files?board=${encodeURIComponent(board)}`,{method:'POST',body});
         if (!res.ok) throw new Error(res.status===413 ? `${f.name} is too large.` : `Couldn't upload ${f.name}.`);
@@ -241,6 +259,7 @@
           {:else}<button class="btn" disabled={busy} onclick={mergeDuplicates}>Merge duplicates</button>{/if}
         {/if}
       {/if}
+      {#if current==='items' && data.writable && !sharedProject}<span class="lbl">Files: {destination}</span>{/if}
       <input type="file" multiple hidden bind:this={filePicker} onchange={(e)=>{upload(e.currentTarget.files);e.currentTarget.value='';}} />
     </div>
     {#if naming}<form class="tools" onsubmit={(e)=>{e.preventDefault();void commit();}}>
@@ -250,7 +269,7 @@
           <label class="select"><select aria-label="Quick note project" bind:value={noteProject}><option value="">No project (private)</option>{#each data.projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
           {#if noteProject}<p>Project members will be able to see this note.</p>{/if}
         {/if}
-      {:else}<input aria-label={`${naming} name`} placeholder={naming === 'row' ? 'Name' : `${naming} name`} bind:value={label} />{/if}
+      {:else}{#if naming === 'row' && (current==='people' || current==='items' || current==='tasks')}<span class="lbl">{destination}</span>{/if}<input aria-label={`${naming} name`} placeholder={naming === 'row' ? 'Name' : `${naming} name`} bind:value={label} />{/if}
       {#if naming === 'column'}
         <label class="select"><select aria-label="Column type" bind:value={newType}>{#each KIND_IDS as k (k)}<option value={k}>{COLUMN_KINDS[k].label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
         {#if COLUMN_KINDS[newType].options}<input aria-label="Options, separated by commas" placeholder="Options, comma separated" bind:value={newOptions} />{/if}
