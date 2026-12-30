@@ -67,7 +67,7 @@ export async function createFeed(account: string, input: z.infer<typeof addFeed>
     }
     if (input.source === "github" ? !(await githubToken(account)) : s.secret && !(await secretFor(account, input.source)))
       return input.source === "github" ? "Connect GitHub on the Account page first." : "Add a Signalor key.";
-    const column = await writeGrid(account, { op: "column", table: input.table, label: input.label }) as { id: string } | undefined;
+    const column = await writeGrid(account, { op: "column", table: input.table, label: input.label, type: "text", options: [] }) as { id: string } | undefined;
     if (!column) return "That column name is already in use.";
     const config = { field: input.field, key: input.key, ...(input.market ? { market: input.market } : {}), ...(input.repo ? { repo: input.repo } : {}) };
     feed = (await db.query<Feed>("insert into cb_feeds (account_id, kind, source, table_id, column_id, config) values ($1, 'column', $2, $3, $4, $5) returning *",
