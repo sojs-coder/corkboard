@@ -20,8 +20,8 @@
   }
 </script>
 
-{#if type.editor === 'check'}
-  <input type="checkbox" aria-label={column.label} checked={value === 'true'} disabled={readonly} onchange={(e) => save(e.currentTarget.checked ? 'true' : '')} />
+{#if type.editor === 'check' && fits}
+  <input type="checkbox" aria-label={column.label} checked={type.clean(value, column.options) === 'true'} disabled={readonly} onchange={(e) => save(e.currentTarget.checked ? 'true' : '')} />
 {:else if type.editor === 'select' && !readonly}
   <select aria-label={column.label} {value} onchange={(e) => save(e.currentTarget.value)}>
     <option value=""></option>
