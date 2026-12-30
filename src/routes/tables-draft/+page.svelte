@@ -4,9 +4,18 @@
   import { send } from '#lib/components/api';
   import { invalidateAll } from '$app/navigation';
   import { recordText } from '#lib/accounts/cellText';
+  import TableCell from '#lib/components/TableCell.svelte';
+  import CellDialog from '#lib/components/CellDialog.svelte';
+  import ColumnDialog from '#lib/components/ColumnDialog.svelte';
+  import { COLUMN_KINDS, KIND_IDS, OP_LABELS, SORT_LABELS, type Kind, type Op } from '#lib/columnTypes';
   import type { PageProps } from './$types';
   let {data}: PageProps = $props();
-  type Filter = {column:string; op:'contains'|'equals'|'blank'; value:string};
+  type Filter = {column:string; op:Op; value:string};
+  let editing = $state<{row:string;name:string;column:Column;value:string;readonly:boolean}>(), typing = $state<Column>();
+  let newType = $state<Kind>('text'), newOptions = $state('');
+  const splitOptions = (s:string) => s.split(',').map(x=>x.trim()).filter(Boolean);
+  const columnOf = (id:string) => grid?.columns.find(c=>c.id===id);
+  const kindOf = (id:string) => COLUMN_KINDS[columnOf(id)?.type ?? 'text'];
   type Link = {id:string;row:string;name:string;color:string|null};
   type FileLink = {label:string;href:string};
   type Original = {family:'item'|'task';payload:unknown;files:FileLink[]};
@@ -14,7 +23,8 @@
   type OriginalKind = 'column'|'person_fields';
   // Set by the app itself; editing them here would break files, types or sync.
   const fixed = ['kind','file_id','file_name','people','source'];
-  type Grid = {columns:{id:string,label:string,slug:string,feed:boolean}[]; rows:{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:Link[],imported:boolean,locked?:string[]}[]; truncated:boolean};
+  type Column = {id:string,label:string,slug:string,feed:boolean,type:Kind,options:string[],fixed:boolean,typeFixed:boolean};
+  type Grid = {columns:Column[]; rows:{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:Link[],imported:boolean,locked?:string[]}[]; truncated:boolean};
   let pageOffset=$state(0), projectOffset=$state(0), originalOffset=$state(0);
   let original=$state<Original>(), originals=$state<Originals>(), originalsKind=$state<OriginalKind>(), detailError=$state('');
   let detailSeq=0;
@@ -38,6 +48,7 @@
   function closeDetails() { ++detailSeq; original=undefined; originals=undefined; originalsKind=undefined; detailError=''; }
   let active = $state(''), filters = $state<Filter[]>([]), appliedFilters = $state<Filter[]>([]), descending = $state(false), sortBy = $state('name');
   let grid = $state<Grid>(), error = $state(''), busy = $state(false), naming = $state<'table'|'column'|'row'|'note'|null>(null), label = $state(''), note = $state(''), projectRow = $state(''), project = $state(''), noteProject = $state('');
+  const sortKind = $derived(kindOf(sortBy).sort);
   type ProjectResult = {name:string; rows:{id:string;name:string;fields:{label:string;value:string}[];imported:boolean;links:Link[]}[]; truncated:boolean};
   type Target = {id:string;name:string;table:string};
   let sharedProject = $state(''), projectResult = $state<ProjectResult>(), projectError = $state('');
@@ -83,10 +94,10 @@
     } catch (e) { error = (e as Error).message; return false; }
     finally { busy = false; }
   }
-  function pick(id:string) { feeds=false; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; appliedFilters = []; descending = false; sortBy = 'name'; error = ''; }
+  function pick(id:string) { feeds=false; editing=undefined; typing=undefined; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; appliedFilters = []; descending = false; sortBy = 'name'; error = ''; }
   function applyFilters() { pageOffset=0; appliedFilters = filters.map(f=>({...f})); }
   function removeFilter(i:number) { filters = filters.filter((_,n)=>i!==n); applyFilters(); }
-  function begin(kind:typeof naming) { naming = kind; label = ''; note = ''; noteProject = ''; }
+  function begin(kind:typeof naming) { naming = kind; label = ''; newType = 'text'; newOptions = ''; note = ''; noteProject = ''; }
   // Phones: tables live in the sidebar drawer, filters and sort behind one button.
   let tools = $state(false), feeds = $state(false);
   const title = $derived(sharedProject ? (data.projects.find(p=>p.id===sharedProject)?.name ?? 'Project') : (data.tables.find(t=>t.id===active)?.label ?? 'Tables'));
@@ -104,7 +115,7 @@
       return;
     }
     if (!naming || !label.trim()) return;
-    const fields = naming === 'row' ? {op:'add',name:label,table:active} : {op:naming,label,table:active};
+    const fields = naming === 'row' ? {op:'add',name:label,table:active} : naming === 'column' ? {op:'column',label,table:active,type:newType,options:splitOptions(newOptions)} : {op:naming,label,table:active};
     if (await change(fields)) begin(null);
   }
 </script>
@@ -148,6 +159,10 @@
           {#if noteProject}<p>Project members will be able to see this note.</p>{/if}
         {/if}
       {:else}<input aria-label={`${naming} name`} placeholder={naming === 'row' ? 'Name' : `${naming} name`} bind:value={label} />{/if}
+      {#if naming === 'column'}
+        <label class="select"><select aria-label="Column type" bind:value={newType}>{#each KIND_IDS as k (k)}<option value={k}>{COLUMN_KINDS[k].label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+        {#if COLUMN_KINDS[newType].options}<input aria-label="Options, separated by commas" placeholder="Options, comma separated" bind:value={newOptions} />{/if}
+      {/if}
       <button class="btn dark" disabled={busy || !(naming === 'note' ? note.trim() : label.trim())}>{naming === 'note' && noteProject ? 'Add and share' : 'Add'}</button><button type="button" class="btn" onclick={()=>begin(null)}>Cancel</button>
     </form>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -168,24 +183,30 @@
       <div class="bar" class:open={tools} id="table-tools">
         <div class="tools"><b>Filters</b><button class="btn" title="Raw SQL is not enabled in this draft" disabled>Edit SQL</button><button class="btn" onclick={()=>filters=[...filters,blank()]} disabled={filters.length>=8}>+ Filter</button>
           <label class="select"><select aria-label="Sort field" bind:value={sortBy} onchange={()=>{pageOffset=0;}}><option value="name">Sort by name</option>{#each grid?.columns ?? [] as c (c.id)}<option value={c.id}>{c.label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
-          <label class="select"><select aria-label="Sort direction" bind:value={descending} onchange={()=>{pageOffset=0;}}><option value={false}>A to Z</option><option value={true}>Z to A</option></select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+          <label class="select"><select aria-label="Sort direction" bind:value={descending} onchange={()=>{pageOffset=0;}}><option value={false}>{SORT_LABELS[sortKind][0]}</option><option value={true}>{SORT_LABELS[sortKind][1]}</option></select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
         </div>
         {#each filters as f, i}
           <form class="tools" onsubmit={(e)=>{e.preventDefault();applyFilters();}}>
             <span class="lbl">{i ? 'And' : 'Where'}</span>
-            <label class="select"><select aria-label="Field" bind:value={f.column}><option value="name">Name</option>{#each grid?.columns ?? [] as c (c.id)}<option value={c.id}>{c.label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
-            <label class="select"><select aria-label="Condition" bind:value={f.op}><option value="contains">contains</option><option value="equals">equals</option><option value="blank">is blank</option></select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
-            {#if f.op !== 'blank'}<input aria-label="Value" bind:value={f.value} maxlength="400" />{/if}
+            <label class="select"><select aria-label="Field" bind:value={f.column} onchange={()=>{f.op=kindOf(f.column).ops[0]; f.value=kindOf(f.column).editor==='check' ? 'true' : '';}}><option value="name">Name</option>{#each grid?.columns ?? [] as c (c.id)}<option value={c.id}>{c.label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+            <label class="select"><select aria-label="Condition" bind:value={f.op}>{#each kindOf(f.column).ops as op (op)}<option value={op}>{OP_LABELS[kindOf(f.column).sort]?.[op] ?? OP_LABELS.text[op]}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+            {#if f.op !== 'blank' && kindOf(f.column).editor !== 'check'}
+              {#if kindOf(f.column).editor === 'select' && columnOf(f.column)?.options.length}<label class="select"><select aria-label="Value" bind:value={f.value}>{#each columnOf(f.column)?.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+              {:else}<input aria-label="Value" type={kindOf(f.column).editor === 'date' ? 'date' : 'text'} inputmode={kindOf(f.column).editor === 'decimal' ? 'decimal' : undefined} bind:value={f.value} maxlength="400" />{/if}
+            {/if}
             <button class="btn">Apply</button><button type="button" class="btn" aria-label="Remove filter" onclick={()=>removeFilter(i)}>×</button>
           </form>
         {/each}
         <div class="tools narrow"><button class="btn" onclick={()=>{tools=false;void inspectOriginals('column');}}>Original columns</button><button class="btn" onclick={()=>{tools=false;void inspectOriginals('person_fields');}}>Original People fields</button></div>
       </div>
+      {#if editing}<CellDialog {...editing} close={()=>editing=undefined} save={(value)=>change({op:'cell',row:editing!.row,column:editing!.column.id,value})} />{/if}
+      {#if typing}<ColumnDialog column={typing} close={()=>typing=undefined} save={(type,options)=>{filters=[];appliedFilters=[];return change({op:'column_type',table:active,column:typing!.id,type,options});}} />{/if}
       {#if grid}
-        <div class="sheet"><table class="sh grid"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{c.label}{#if c.feed}&nbsp;<span class="lbl">(feed)</span>{/if}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
+        <div class="sheet"><table class="sh grid"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{#if data.writable && !c.typeFixed}<button class="colhead" title={`${COLUMN_KINDS[c.type].label} column`} aria-label={`Set type of ${c.label}`} onclick={()=>typing=c}>{c.label}</button>{:else}{c.label}{/if}{#if c.feed}&nbsp;<span class="lbl">(feed)</span>{/if}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
           <tbody>{#each grid.rows as r (r.id)}<tr>
-            <td><input aria-label="Name" readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /></td>
-            {#each grid.columns as c (c.id)}<td><input aria-label={c.label} readonly={!data.writable || c.feed || (r.imported && fixed.includes(c.slug)) || r.locked?.includes(c.id)} value={r.cells[c.id] ?? ''} onchange={(e)=>change({op:'cell',row:r.id,column:c.id,value:e.currentTarget.value})} /></td>{/each}
+            <td><input aria-label="Name" size={Math.min(24,Math.max(3,r.name.length))} readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /></td>
+            {#each grid.columns as c (c.id)}{@const locked=!data.writable || c.feed || (r.imported && c.fixed) || !!r.locked?.includes(c.id)}
+              <td><TableCell column={c} value={r.cells[c.id] ?? ''} readonly={locked} save={(value)=>change({op:'cell',row:r.id,column:c.id,value})} open={()=>editing={row:r.id,name:r.name,column:c,value:r.cells[c.id] ?? '',readonly:locked}} /></td>{/each}
             <td>{#each r.projects as p (p.id)}<div>{p.name} {#if data.writable && !r.imported}<button class="btn" disabled={busy} aria-label={`Remove from ${p.name}`} onclick={()=>change({op:'unshare',row:r.id,project:p.id})}>×</button>{/if}</div>{/each}
               {#if data.writable && !r.imported}{#if projectRow === r.id}
                 <form onsubmit={async(e)=>{e.preventDefault();if(await change({op:'project',row:r.id,project})) projectRow='';}}>
@@ -216,13 +237,18 @@
   select { appearance:none; padding-right:29px; }
   .select svg { position:absolute; right:9px; top:50%; transform:translateY(-50%); pointer-events:none; width:12px; height:12px; fill:none; stroke:#444; stroke-width:1.35px; }
   input,select { background:#fff; border:1px solid var(--rule); border-radius:6px; color:var(--ink); min-height:34px; font:14px var(--ui); padding-left:8px; }
-  .sheet { overflow:auto; }.sheet input { width:100%; min-width:130px; border-color:transparent; background:transparent; }
+  .sheet { overflow:auto; }.sheet .btn { white-space:nowrap; }.sheet :global(input) { width:auto; field-sizing:content; min-width:3ch; max-width:220px; text-overflow:ellipsis; border-color:transparent; background:transparent; }
+  .sheet td:first-child :global(input) { max-width:260px; }
+  .grid { width:auto; min-width:0; }
+  .grid th, .grid td { padding-left:8px; padding-right:8px; }
   .linked-row { display:block; }
   .original { margin:0 16px 12px; padding:8px 12px; border:1px solid var(--rule); border-radius:6px; max-width:840px; }
   .original header { display:flex; justify-content:space-between; align-items:center; }
   .original pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:36vh; overflow:auto; }
   .shared-field { white-space:pre-wrap; overflow-wrap:anywhere; }
-  .sheet input:focus { border-color:var(--rule); background:#fff; }
+  .colhead { border:0; background:none; padding:0; font:inherit; color:inherit; text-transform:inherit; letter-spacing:inherit; border-bottom:1px dotted currentColor; }
+  .sheet :global(input[type=checkbox]) { width:18px; min-width:18px; height:18px; min-height:18px; }
+  .sheet :global(input:focus) { border-color:var(--rule); background:#fff; }
   .mtitle, .mbtn, .narrow { display:none; }
   @media (max-width:720px) {
     .pagehead, .wide, .wide-text, .bar:not(.open) { display:none; }
@@ -245,9 +271,11 @@
     .sh th { padding:5px 8px; }
     .sh td { padding:2px 8px; vertical-align:middle; }
     .grid td { white-space:nowrap; height:36px; }
-    .grid tr > :first-child { max-width:148px; }
-    .sheet input { min-width:96px; min-height:30px; padding:0; border:0; text-overflow:ellipsis; }
-    .sheet td:first-child input { min-width:0; width:132px; font-weight:600; }
+    .grid tr > :first-child { max-width:140px; }
+    .sheet :global(input) { max-width:120px; min-height:30px; padding:0; border:0; text-overflow:ellipsis; }
+    .sheet :global(input[type=checkbox]) { min-width:18px; min-height:18px; }
+    .grid th, .grid td { padding-left:6px; padding-right:6px; }
+    .sheet td:first-child :global(input) { min-width:0; max-width:128px; font-weight:600; }
     .grid td > div { display:inline; margin-right:6px; }
     .grid td > form { white-space:normal; min-width:200px; }
     .sheet .btn { min-height:28px; min-width:28px; padding:0 8px; border-color:var(--rule); white-space:nowrap; }
