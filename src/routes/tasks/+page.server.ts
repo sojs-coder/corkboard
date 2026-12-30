@@ -16,9 +16,9 @@ export const load: PageServerLoad = async ({ cookies }) => {
   if (cfg.mode !== "on" || !(await accountsReady())) return { unavailable: true as const };
   const account = await currentAccount();
   if (!account) redirect(307, "/login");
-  if (await draftTablesReady()) redirect(307, "/tables?table=tasks");
   // Every to-do card's lines become tasks first, so this is the one list of them all.
   await liftAllTodos(account.id);
+  if (await draftTablesReady()) redirect(307, "/tables?table=tasks");
   const [tasks, columns, people, items, ties] = await Promise.all([
     listTasks(account.id),
     listColumns(account.id, "tasks"),
