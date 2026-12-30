@@ -74,6 +74,11 @@ try {
   // What is copied out of Postgres for one query is capped too.
   await db.query("update cb_tasks set notes=repeat('x',11000000) where account_id=$1 and title='Loose task'",[a.id]);
   assert.match((await sql(a,'select name from tasks')).data.error,/too much/);
+  // Many middling rows add up to the same stop, and just under it still runs.
+  await db.query("update cb_tasks set notes=repeat('x',2900000) where account_id=$1",[a.id]);
+  assert.match((await sql(a,'select name from tasks')).data.error,/too much/);
+  await db.query("update cb_tasks set notes=repeat('x',2000000) where account_id=$1",[a.id]);
+  assert.equal((await names(a)).length,3);
   // Leaving the project takes the rows away on the next query.
   await db.query('delete from cb_board_members where board_id=$1 and account_id=$2',[shared,b.id]);
   assert.deepEqual(await names(b),[]);
