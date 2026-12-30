@@ -101,6 +101,17 @@ try {
   await db.query(`delete from cb_links l using cb_items i where i.board_id=l.board_id and (i.id=l.from_id or i.id=l.to_id) and l.board_id=$1 and i.data->>'kind'='todo'`,[project]);
   await db.query(`delete from cb_items where board_id=$1 and data->>'kind'='todo'`,[project]);
 
+  // A "Linked rows" task column, as GitHub sync makes, is editable.
+  const rel = `rel-${suffix}`;
+  await db.query("insert into cb_columns(id,scope,account_id,name,type,position) values($1,'tasks',$2,'Linked PRs','relation',1)",[rel,a.id]);
+  const target_ = (await editor(a)).data.rows.find(p=>p.id===project).items.find(i=>i.label.startsWith('A note'));
+  const relations = async () => (await editor(a)).data.relations.find(r=>r.id===rel).links.map(l=>l.id);
+  assert.equal((await call(`/api/tasks/${chore}`,{cookie:a.cookie,method:'PATCH',body:{fields:{[rel]:[target_.value]}}})).status,200);
+  assert.deepEqual(await relations(),[target_.value]);
+  assert.equal((await call(`/api/tasks/${chore}`,{cookie:a.cookie,method:'PATCH',body:{fields:{[rel]:null}}})).status,200);
+  assert.deepEqual(await relations(),[]);
+  await db.query('delete from cb_columns where id=$1',[rel]);
+
   // A task's own project opens from the task.
   const own_ = await call(`/api/tasks/${chore}/board`,{cookie:a.cookie,body:{}});
   assert.equal(own_.status,200);
