@@ -2,7 +2,7 @@
   import Shell from '#lib/components/Shell.svelte';
   import FeedPanel from '#lib/components/FeedPanel.svelte';
   import { send, newId } from '#lib/components/api';
-  import { invalidateAll, replaceState } from '$app/navigation';
+  import { goto, invalidateAll } from '$app/navigation';
   import { page } from '$app/state';
   import { untrack } from 'svelte';
   import RowDialog from '#lib/components/RowDialog.svelte';
@@ -92,7 +92,8 @@
     const slug = data.tables.find(t=>t.id===active)?.slug;
     if (slug) url.searchParams.set('table',slug);
     if (scope) url.searchParams.set('project',scope); else url.searchParams.delete('project');
-    replaceState(url,{});
+    // A real navigation, so a later data reload keeps this address and view.
+    void goto(url,{replace:true,reset:false});
   }
   function choose(id:string) { pick(id); address(); }
   function setScope(id:string) { scope = id; pick(active); address(); void refresh(); }
