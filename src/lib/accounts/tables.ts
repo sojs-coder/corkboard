@@ -443,8 +443,14 @@ async function writeGridInTransaction(db:PoolClient,account:string,m:z.infer<typ
 
 async function addItem(db:PoolClient,account:string,kind:'contact'|'note',name:string,project?:string) {
   // With no project chosen, only a project nobody else is on: a new row never becomes visible to others by default.
-  const board = project ?? (await privateProject(account,db))?.id;
-  if (!board) return;
+  let board = project;
+  if (!board) {
+    board = (await privateProject(account,db))?.id;
+    if (!board) return;
+    // Hold off joins until commit, then look again: it must still be theirs alone.
+    await db.query('select 1 from public.cb_boards where id=$1 for update',[board]);
+    if ((await db.query('select 1 from public.cb_board_members where board_id=$1 and account_id<>$2',[board,account])).rowCount) return;
+  }
   const sourceId = randomUUID();
   // Read on this connection: the pool may have none to spare while writes are in flight.
   const items = (await db.query<{data:Item}>('select data from public.cb_items where board_id=$1',[board])).rows.map(r=>r.data);
