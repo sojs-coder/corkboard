@@ -19,6 +19,8 @@ export function ensureFeedTables(): Promise<unknown> {
     create table if not exists cb_feed_rows (
       account_id text not null references cb_accounts on delete cascade, repo text not null, external_id text not null, task_id text not null,
       primary key (account_id, repo, external_id));
+    -- A column's chosen type. Values stay text, so changing a type rewrites nothing.
+    create table if not exists cb_column_types (column_id uuid primary key, type text not null, options jsonb not null default '[]');
     create table if not exists cb_feed_secrets (
       account_id text not null references cb_accounts on delete cascade, source text not null, secret text not null,
       primary key (account_id, source));
