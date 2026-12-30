@@ -1,4 +1,5 @@
 import type { RequestHandler } from './$types';
+import { isNativeDataConflict, nativeDataConflictResponse } from '#lib/accounts/table-conflict';
 import { accountAccess } from '#lib/access';
 import { draftTablesReady, tableDraftWritable, readOriginal, listOriginals, originalQuery, originalsQuery, readGrid, queryGrid, writeGrid, mutateGrid, projectQuery, readProjectGrid, linkSearch, findLinkTargets } from '#lib/accounts/tables';
 const reply = (data: unknown, status = 200) => Response.json(data, {status, headers:{'Cache-Control':'no-store'}});
@@ -36,6 +37,8 @@ export const POST: RequestHandler = async ({request}) => {
   if (!tableDraftWritable()) return reply({error:'This table preview is read-only.'},403);
   const mutation = mutateGrid.safeParse(body);
   if (!mutation.success) return reply({error:'Check the name and field values.'},400);
-  const changed = await writeGrid(allowed.account.id,mutation.data);
+  let changed;
+  try { changed = await writeGrid(allowed.account.id,mutation.data); }
+  catch (e) { if (isNativeDataConflict(e)) return nativeDataConflictResponse(); throw e; }
   return changed ? reply(changed) : reply({error:mutation.data.op === 'cell' ? 'That value does not fit this column, or the row is not available.' : 'That name is already in use, or the row or table is not available.'},409);
 };
