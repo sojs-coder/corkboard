@@ -133,12 +133,17 @@
   };
   /** Each file becomes an Items row, in the chosen project or the default one. */
   function upload(files:FileList|null) {
-    const board = scope || data.ownProject?.id;
+    const board = scope;
     if (!files?.length) return;
     if (!board) { error='Choose a project for the file first.'; return; }
     // Copied now: the input is cleared as soon as this returns.
     const chosen=[...files];
     void act(async()=>{
+      // Asked with the membership as it is now, not as it was when the page loaded.
+      const now = (await send('GET','/api/boards') as {id:string;name:string;members:number}[]).find(b=>b.id===board);
+      if (!now) throw new Error('That project is no longer available.');
+      const who = now.members>1 ? `shared: ${now.members-1} other ${now.members===2 ? 'person' : 'people'} can see it` : 'only you';
+      if (!confirm(`Upload ${chosen.length} ${chosen.length===1 ? 'file' : 'files'} to ${now.name} (${who})?`)) return;
       for (const f of chosen) {
         const body = new FormData(); body.append('file',f);
         const res = await fetch(`/api/files?board=${encodeURIComponent(board)}`,{method:'POST',body});
@@ -186,7 +191,7 @@
     filters = typeof viewing==='number' && viewing<filters.length ? filters.map((f,i)=>i===viewing ? next : f) : [...filters,next];
   }
   function removeFilter(i:number) { pageOffset=0; filters = filters.filter((_,n)=>i!==n); }
-  function begin(kind:typeof naming) { naming = kind; label = ''; newType = 'text'; newOptions = ''; note = ''; noteProject = ''; }
+  function begin(kind:typeof naming) { if (kind==='row') void invalidateAll(); naming = kind; label = ''; newType = 'text'; newOptions = ''; note = ''; noteProject = ''; }
   // Phones: tables live in the sidebar drawer, filters and sort behind one button.
   let tools = $state(false), feeds = $state(false);
   const title = $derived(sharedProject ? (data.projects.find(p=>p.id===sharedProject)?.name ?? 'Project') : (data.tables.find(t=>t.id===active)?.label ?? 'Tables'));
@@ -250,7 +255,7 @@
       {#if !sharedProject}
         {#if current==='items'}
           <button class="btn" aria-pressed={pins} class:dark={pins} onclick={()=>{pins=!pins;pageOffset=0;void refresh();}}>GitHub links</button>
-          {#if data.writable}<button class="btn" disabled={busy} onclick={()=>filePicker?.click()}>+ File</button>{/if}
+          {#if data.writable}<button class="btn" disabled={busy || !scope} title={scope ? undefined : 'Choose a project to add files'} onclick={()=>filePicker?.click()}>+ File</button>{/if}
         {:else if current==='people' && data.writable}
           {#if picked.length>1}
             <span>Merge {picked.length} into</span>
@@ -259,7 +264,7 @@
           {:else}<button class="btn" disabled={busy} onclick={mergeDuplicates}>Merge duplicates</button>{/if}
         {/if}
       {/if}
-      {#if current==='items' && data.writable && !sharedProject}<span class="lbl">Files: {destination}</span>{/if}
+      {#if current==='items' && data.writable && !sharedProject}<span class="lbl">{scope ? `Files: ${destination}` : 'Choose a project to add files.'}</span>{/if}
       <input type="file" multiple hidden bind:this={filePicker} onchange={(e)=>{upload(e.currentTarget.files);e.currentTarget.value='';}} />
     </div>
     {#if naming}<form class="tools" onsubmit={(e)=>{e.preventDefault();void commit();}}>
