@@ -1,6 +1,7 @@
 import type { RequestHandler } from './$types';
 import { isNativeDataConflict, nativeDataConflictResponse } from '#lib/accounts/table-conflict';
 import { accountAccess } from '#lib/access';
+import { taskEditor } from '#lib/accounts/taskEditor';
 import { draftTablesReady, tableDraftWritable, readOriginal, listOriginals, originalQuery, originalsQuery, readGrid, queryGrid, writeGrid, mutateGrid, projectQuery, readProjectGrid, linkSearch, findLinkTargets } from '#lib/accounts/tables';
 const reply = (data: unknown, status = 200) => Response.json(data, {status, headers:{'Cache-Control':'no-store'}});
 export const POST: RequestHandler = async ({request}) => {
@@ -13,6 +14,10 @@ export const POST: RequestHandler = async ({request}) => {
     if (!spec.success) return reply({error:'Choose an imported row.'},400);
     const detail=await readOriginal(allowed.account.id,spec.data.row);
     return detail ? reply(detail) : reply({error:'That original row is not available.'},404);
+  }
+  if (typeof body?.taskEditor === 'string') {
+    const editor = await taskEditor(allowed.account.id,body.taskEditor.slice(0,80));
+    return editor ? reply(editor) : reply({error:'That task is not available.'},404);
   }
   if (body?.originals) {
     const spec=originalsQuery.safeParse(body.originals);
