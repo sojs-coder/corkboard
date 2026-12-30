@@ -197,7 +197,7 @@
             <label class="select"><select aria-label="Condition" bind:value={f.op}>{#each kindOf(f.column).ops as op (op)}<option value={op}>{OP_LABELS[kindOf(f.column).sort]?.[op] ?? OP_LABELS.text[op]}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
             {#if f.op !== 'blank' && kindOf(f.column).editor !== 'check'}
               {#if kindOf(f.column).editor === 'select' && columnOf(f.column)?.options.length}<label class="select"><select aria-label="Value" bind:value={f.value}>{#each columnOf(f.column)?.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
-              {:else}<input class="value" aria-label="Value" placeholder="Value" type={kindOf(f.column).editor === 'date' ? 'date' : 'text'} inputmode={kindOf(f.column).editor === 'decimal' ? 'decimal' : undefined} bind:value={f.value} maxlength="400" />{/if}
+              {:else}<input class="value" aria-label="Value" placeholder="Value" onclick={(e) => { if (e.currentTarget.type === 'date') try { e.currentTarget.showPicker(); } catch { /* the field opens by itself */ } }} type={kindOf(f.column).editor === 'date' ? 'date' : 'text'} inputmode={kindOf(f.column).editor === 'decimal' ? 'decimal' : undefined} bind:value={f.value} maxlength="400" />{/if}
             {/if}
             <button type="button" class="btn remove" aria-label="Remove filter" onclick={()=>removeFilter(i)}>×</button></span>
           </form>
@@ -292,10 +292,17 @@
     .bar { padding:2px 0; }
     .sortline { flex-wrap:nowrap; }
     .sortline .wide { display:none; }
+    .sortline > .btn { flex:none; white-space:nowrap; }
+    .sortline .group { flex:0 1 auto; }
+    .sortline .select { flex:0 1 auto; min-width:0; }
+    .sortline select { width:100%; min-width:0; text-overflow:ellipsis; }
     .filter .group { flex:1; }
-    .filter .select { flex:0 1 auto; }
-    /* With no value box, the last dropdown takes the spare width. */
-    .filter:not(:has(.value)) .select:last-of-type { flex:1; }
+    /* Fixed shares, so a long column name can't squeeze the value box. */
+    .filter .select { flex:1 1 0; min-width:0; }
+    .filter .select:first-of-type { flex:0 0 34%; }
+    .filter .select:nth-of-type(2) { flex:0 0 26%; }
+    .filter .select:nth-of-type(2):last-of-type:not(:has(~ .value)) { flex:1 1 0; }
+    .filter:has(input[type=date]) .select:first-of-type { flex-basis:28%; }
     .filter select { width:100%; padding-left:8px; padding-right:22px; text-overflow:ellipsis; }
     .filter .select svg { right:6px; }
     .filter .value { flex:1 1 0; width:0; min-width:64px; }
@@ -324,5 +331,16 @@
     .linked-row { display:inline-block; max-width:160px; margin-right:6px; overflow:hidden; text-overflow:ellipsis; vertical-align:middle; }
     .shared-field { font-size:13px; }
     .foot { border-top:1px solid var(--rule); padding-bottom:calc(4px + env(safe-area-inset-bottom)); }
+  }
+  @media (max-width:360px) {
+    .filter select { padding-left:6px; padding-right:17px; }
+    .filter .select svg { right:4px; width:10px; }
+    .filter .select:first-of-type { flex-basis:26%; }
+    .filter .select:nth-of-type(2) { flex-basis:30%; }
+    .filter:has(input[type=date]) .select:first-of-type { flex-basis:22%; }
+    .filter:has(input[type=date]) .select:nth-of-type(2) { flex-basis:28%; }
+    /* No room for the calendar icon; tapping the box opens the picker. */
+    .filter input[type=date] { padding-left:4px; padding-right:0; }
+    .filter input[type=date]::-webkit-calendar-picker-indicator { display:none; }
   }
 </style>
