@@ -14,6 +14,10 @@
   const nav = $derived(page.data.nav as Nav | null);
   const path = $derived(page.url.pathname);
   const card = $derived(page.url.searchParams.get("card"));
+  // With tables installed, boards are projects and Tables replaces Tasks and People.
+  const tables = $derived(!!page.data.hasTables);
+  const project = $derived(path === "/tables" ? page.url.searchParams.get("project") : null);
+  const home = $derived(tables ? "/tables" : "/tasks");
 
   let naming = $state(false);
   let newName = $state("");
@@ -31,6 +35,13 @@
     ["/email", "Email"],
     ["/calendar", "Calendar"],
   ] as const;
+  const TABLE_PAGES = [
+    ["/tables", "Tables"],
+    ["/today", "Today"],
+    ["/calendar", "Calendar"],
+    ["/email", "Email"],
+    ["/sessions", "Sessions"],
+  ] as const;
   const count = (href: string) => (href === "/tasks" ? nav?.openTasks : href === "/people" ? nav?.people : undefined);
 
   async function createBoard() {
@@ -41,6 +52,12 @@
     const b = (await send("POST", "/api/boards", { name })) as { id: string };
     const color = BOARD_COLORS[(nav?.boards.length ?? 0) % BOARD_COLORS.length];
     await send("PATCH", `/api/boards/${encodeURIComponent(b.id)}`, { color }).catch(() => {});
+    if (tables) {
+      // Reload first: the page only opens a project it has been told about.
+      await invalidateAll();
+      await goto(`/tables?project=${encodeURIComponent(b.id)}`);
+      return;
+    }
     await goto(`/b/${encodeURIComponent(b.id)}`);
     await invalidateAll();
   }
@@ -57,11 +74,11 @@
 <div class="shell" class:focusMobile>
   <header class="mbar">
     <button class="burger" aria-label="Menu" aria-controls="side" aria-expanded={drawer} onclick={() => (drawer = !drawer)}><i></i><i></i><i></i></button>
-    {#if mobileBar}{@render mobileBar()}{:else}<a class="brand" href="/tasks"><i></i>corkboard</a>{/if}
+    {#if mobileBar}{@render mobileBar()}{:else}<a class="brand" href={home}><i></i>corkboard</a>{/if}
   </header>
   {#if drawer}<button class="scrim" aria-label="Close menu" onclick={() => (drawer = false)}></button>{/if}
   <nav class="side" id="side" class:open={drawer}>
-    <a class="brand" href="/tasks"><i></i>corkboard</a>
+    <a class="brand" href={home}><i></i>corkboard</a>
     {#if mobileNav.length}
       <div class="mnav">
         {#each mobileNav as group (group.label)}
@@ -74,32 +91,35 @@
         <div class="lbl">Pages</div>
       </div>
     {/if}
-    {#each PAGES.filter(([href]) => href !== "/tables" || page.data.hasTables) as [href, label] (href)}
-      <a class="nav" class:on={path === href} class:here={path === "/tables" && href === path} {href}>{label}{#if count(href) != null}<small>{count(href)}</small>{/if}</a>
+    {#each tables ? TABLE_PAGES : PAGES.filter(([href]) => href !== "/tables") as [href, label] (href)}
+      <a class="nav" class:on={path === href && !project} class:here={path === "/tables" && href === path} {href}>{label}{#if count(href) != null}<small>{count(href)}</small>{/if}</a>
     {/each}
-    <div class="lbl">Boards</div>
-    {#each nav?.boards ?? [] as b (b.id)}
-      {@const here = path === `/b/${b.id}`}
-      <a class="nav" class:on={here && card == null} href="/b/{encodeURIComponent(b.id)}">
-        <button class="dot" style:background={b.color} title="Change color" aria-label="Change {b.name}'s color"
-          onclick={(e) => { e.preventDefault(); e.stopPropagation(); recolor(b.id, b.color); }}></button>
-        {b.name}
-      </a>
-      {#each b.sections as s (s.card)}
-        <a class="nav chain" class:on={here && card === s.card} href="/b/{encodeURIComponent(b.id)}?card={encodeURIComponent(s.card)}">⌁ {s.name}<small>{s.size}</small></a>
+    <!-- On phones the Tables page already lists projects above. -->
+    <div class="boards" class:listed={tables && path === "/tables" && mobileNav.length > 0}>
+      <div class="lbl">{tables ? "Projects" : "Boards"}</div>
+      {#each nav?.boards ?? [] as b (b.id)}
+        {@const here = tables ? project === b.id : path === `/b/${b.id}`}
+        <a class="nav" class:on={here && (tables || card == null)} href={tables ? `/tables?project=${encodeURIComponent(b.id)}` : `/b/${encodeURIComponent(b.id)}`}>
+          <button class="dot" style:background={b.color} title="Change color" aria-label="Change {b.name}'s color"
+            onclick={(e) => { e.preventDefault(); e.stopPropagation(); recolor(b.id, b.color); }}></button>
+          {b.name}
+        </a>
+        {#each tables ? [] : b.sections as s (s.card)}
+          <a class="nav chain" class:on={here && card === s.card} href="/b/{encodeURIComponent(b.id)}?card={encodeURIComponent(s.card)}">⌁ {s.name}<small>{s.size}</small></a>
+        {/each}
+        {#each b.taskBoards ?? [] as t (t.id)}
+          <a class="nav chain" class:on={tables ? project === t.id : path === `/b/${t.id}`} href={tables ? `/tables?project=${encodeURIComponent(t.id)}` : `/b/${encodeURIComponent(t.id)}`}>◦ {t.name}</a>
+        {/each}
       {/each}
-      {#each b.taskBoards ?? [] as t (t.id)}
-        <a class="nav chain" class:on={path === `/b/${t.id}`} href="/b/{encodeURIComponent(t.id)}">◦ {t.name}</a>
-      {/each}
-    {/each}
-    {#if naming}
-      <!-- svelte-ignore a11y_autofocus -->
-      <input class="newboard" placeholder="Board name" bind:value={newName} autofocus
-        onkeydown={(e) => { if (e.key === "Enter") createBoard(); if (e.key === "Escape") naming = false; }}
-        onblur={createBoard} />
-    {:else}
-      <button class="nav ghost" onclick={() => (naming = true)}>+ New board</button>
-    {/if}
+      {#if naming}
+        <!-- svelte-ignore a11y_autofocus -->
+        <input class="newboard" placeholder={tables ? "Project name" : "Board name"} bind:value={newName} autofocus
+          onkeydown={(e) => { if (e.key === "Enter") createBoard(); if (e.key === "Escape") naming = false; }}
+          onblur={createBoard} />
+      {:else}
+        <button class="nav ghost" onclick={() => (naming = true)}>{tables ? "+ New project" : "+ New board"}</button>
+      {/if}
+    </div>
     <div class="foot"><a class="nav" class:on={path === "/account"} href="/account">Account</a></div>
   </nav>
   <main class="page">{@render children()}</main>
@@ -122,6 +142,7 @@
   .newboard { margin: 2px 8px; border: 0; border-bottom: 1px solid var(--ink); background: none; padding: 5px 0; font: inherit; outline: none; }
   .foot { margin-top: auto; padding-top: 12px; }
   .page { position: relative; overflow: hidden; display: flex; flex-direction: column; min-width: 0; }
+  .boards { display: flex; flex-direction: column; gap: 1px; }
   .mbar, .scrim, .mnav { display: none; }
 
   @media (max-width: 720px) {
@@ -132,7 +153,7 @@
     .mbar .brand { margin: 0; }
     .mnav { display: flex; flex-direction: column; gap: 1px; margin-bottom: 4px; }
     .mnav .lbl:first-child { margin-top: 0; }
-    .mnav ~ .here { display: none; }
+    .mnav ~ .here, .boards.listed { display: none; }
     .burger { width: 44px; height: 44px; display: grid; place-content: center; gap: 4px; background: none; border: 0; padding: 0; cursor: pointer; }
     .burger i { display: block; width: 18px; height: 2px; background: var(--ink); }
     .scrim { display: block; position: fixed; inset: 0; z-index: 60; background: #0004; border: 0; padding: 0; }
