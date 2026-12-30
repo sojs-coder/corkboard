@@ -139,6 +139,8 @@ async function tableColumns(db: Pick<PoolClient,'query'>, account: string, table
 // Sort and compare keys by type. A value that doesn't fit its column's type is null, so it sorts last.
 const asNumber = (e: string) => String.raw`case when ${e} ~ '^\s*[+-]?\$?\s*([0-9][0-9,]*(\.[0-9]*)?|\.[0-9]+)\s*%?\s*$' then regexp_replace(${e},'[$,%+\s]','','g')::numeric end`;
 const asDate = (e: string) => String.raw`case when ${e} ~ '^\d{4}-\d{2}-\d{2}' then left(${e},10) end`;
+// Matches what the checkbox type's clean() accepts as ticked.
+const asChecked = (e: string) => `coalesce(lower(btrim(${e})) in ('true','yes','1'),false)`;
 export async function readGrid(account: string, input: z.infer<typeof queryGrid>) {
   const db = pool();
   await ensureFeedTables();
@@ -157,7 +159,8 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
       expr = cell(f.column);
     }
     if (!type.ops.includes(f.op)) return null;
-    if (f.op === 'blank') sql.push(type.sort==='check' ? `coalesce(${expr}, '') <> 'true'` : `coalesce(${expr}, '') in ('','[]')`);
+    if (type.sort === 'check') sql.push(f.op === 'blank' ? `not ${asChecked(expr)}` : asChecked(expr));
+    else if (f.op === 'blank') sql.push(`coalesce(${expr}, '') in ('','[]')`);
     else if (f.op === 'contains') sql.push(`strpos(lower(${expr}),lower(${bind(f.value)})) > 0`);
     else if (type.sort === 'number' || type.sort === 'date') {
       // A half-typed number or date matches nothing.
@@ -174,7 +177,7 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
     const c = columns.find(c=>c.id===input.sortBy);
     if (!c) return null;
     const e = cell(c.id), sort = COLUMN_KINDS[c.type].sort;
-    const key = sort==='number' ? asNumber(e) : sort==='date' ? asDate(e) : sort==='check' ? `coalesce(${e}='true',false)`
+    const key = sort==='number' ? asNumber(e) : sort==='date' ? asDate(e) : sort==='check' ? asChecked(e)
       : sort==='option' && c.options.length ? `array_position(${bind(c.options)}::text[],${e})` : `lower(nullif(nullif(${e},''),'[]'))`;
     order = `${key} ${dir} nulls last`;
   }
