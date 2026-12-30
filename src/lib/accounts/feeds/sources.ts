@@ -11,6 +11,8 @@ export type Source = {
   /** What the key column has to hold, shown when setting the feed up. */
   keyHint: string;
   fields: Record<string, string>;
+  /** The column type of each field; text when left out. */
+  types?: Record<string, { type: "number" | "currency" | "select"; options?: string[] }>;
   secret?: { label: string; pattern: RegExp };
   /** A normalized lookup key, or null when the cell isn't one (nothing is fetched). */
   key(raw: string, config: Record<string, string>): string | null;
@@ -37,6 +39,7 @@ const prices: Source = {
   label: "Prices",
   keyHint: "a ticker such as BTC, ETH-USD or AAPL",
   fields: { price: "Price (USD)", change: "Change today" },
+  types: { price: { type: "currency" }, change: { type: "number" } },
   key(raw, config) {
     const s = raw.trim().replace(/^\$/, "").toUpperCase();
     if (config.market === "stock") return /^[A-Z]{1,6}(?:[.-][A-Z]{1,2})?$/.test(s) ? s : null;
@@ -58,6 +61,7 @@ const signalor: Source = {
   label: "Signalor",
   keyHint: "a Signalor brand ID",
   fields: { mentions: "Mentions (30 days)", score: "Sentiment (-100 to 100)", negative: "Negative mentions (30 days)" },
+  types: { mentions: { type: "number" }, score: { type: "number" }, negative: { type: "number" } },
   secret: { label: "Signalor key with Brand snapshot read", pattern: /^sgsa_[a-f0-9]{64}$/ },
   key: (raw) => (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw.trim()) ? raw.trim().toLowerCase() : null),
   async column(key, ctx) {
@@ -81,6 +85,7 @@ const github: Source = {
   label: "GitHub",
   keyHint: "owner/repo, owner/repo#12 or an issue link",
   fields: { state: "State", title: "Title", open: "Open issues and PRs", stars: "Stars" },
+  types: { state: { type: "select", options: ["open", "closed"] }, open: { type: "number" }, stars: { type: "number" } },
   key(raw, config) {
     const s = raw.trim();
     const link = /github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)/i.exec(s);
