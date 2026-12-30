@@ -95,7 +95,12 @@
     finally { busy = false; }
   }
   function pick(id:string) { feeds=false; editing=undefined; typing=undefined; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; appliedFilters = []; descending = false; sortBy = 'name'; error = ''; }
-  function applyFilters() { pageOffset=0; appliedFilters = filters.map(f=>({...f})); }
+  const complete = (f:Filter) => f.op==='blank' || kindOf(f.column).editor==='check' || f.value.trim()!=='';
+  function applyFilters() {
+    const next = filters.filter(complete).map(f=>({...f}));
+    if (JSON.stringify(next)===JSON.stringify(appliedFilters)) return;
+    pageOffset=0; appliedFilters = next;
+  }
   function removeFilter(i:number) { filters = filters.filter((_,n)=>i!==n); applyFilters(); }
   function begin(kind:typeof naming) { naming = kind; label = ''; newType = 'text'; newOptions = ''; note = ''; noteProject = ''; }
   // Phones: tables live in the sidebar drawer, filters and sort behind one button.
@@ -127,7 +132,7 @@
 <Shell {mobileBar} {mobileNav}>
   <header class="pagehead"><h1>{title}</h1><div class="head-actions">{#if data.writable}<button class="btn" onclick={()=>begin('note')}>+ Quick note</button><button class="btn dark" onclick={()=>begin('table')}>+ New table</button>{:else}<span class="lbl">Read-only preview</span>{/if}</div></header>
   <div class="pagebody">
-    <div class="tools wide"><button class="btn" onclick={()=>inspectOriginals('column')}>Original columns</button><button class="btn" onclick={()=>inspectOriginals('person_fields')}>Original People fields</button>{#if data.writable && active && !sharedProject}<button class="btn" aria-expanded={feeds} onclick={()=>feeds=!feeds}>Data feeds</button>{/if}</div>
+    <div class="tools wide originals"><button class="btn" onclick={()=>inspectOriginals('column')}>Original columns</button><button class="btn" onclick={()=>inspectOriginals('person_fields')}>Original People fields</button>{#if data.writable && active && !sharedProject}<button class="btn" aria-expanded={feeds} onclick={()=>feeds=!feeds}>Data feeds</button>{/if}</div>
     {#if feeds && active && !sharedProject && grid}{#key active}<FeedPanel table={active} tableName={title} columns={grid.columns} issues={data.tables.find(t=>t.id===active)?.slug==='tasks'} changed={refresh} close={()=>feeds=false} />{/key}{/if}
     {#if detailError}<p class="error" role="alert">{detailError}</p>{/if}
     {#if original || originalsKind}
@@ -181,23 +186,23 @@
       {:else}<p class="tools" role="status">Loading project</p>{/if}
     {:else if active}
       <div class="bar" class:open={tools} id="table-tools">
-        <div class="tools"><b>Filters</b><button class="btn" title="Raw SQL is not enabled in this draft" disabled>Edit SQL</button><button class="btn" onclick={()=>filters=[...filters,blank()]} disabled={filters.length>=8}>+ Filter</button>
-          <label class="select"><select aria-label="Sort field" bind:value={sortBy} onchange={()=>{pageOffset=0;}}><option value="name">Sort by name</option>{#each grid?.columns ?? [] as c (c.id)}<option value={c.id}>{c.label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
-          <label class="select"><select aria-label="Sort direction" bind:value={descending} onchange={()=>{pageOffset=0;}}><option value={false}>{SORT_LABELS[sortKind][0]}</option><option value={true}>{SORT_LABELS[sortKind][1]}</option></select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+        <div class="tools sortline"><b class="wide">Filters</b><button class="btn wide" title="Raw SQL is not enabled in this draft" disabled>Edit SQL</button><button class="btn" onclick={()=>filters=[...filters,blank()]} disabled={filters.length>=8}>+ Filter</button>
+          <span class="group"><label class="select"><select aria-label="Sort field" bind:value={sortBy} onchange={()=>{pageOffset=0;}}><option value="name">Sort by name</option>{#each grid?.columns ?? [] as c (c.id)}<option value={c.id}>{c.label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+          <label class="select"><select aria-label="Sort direction" bind:value={descending} onchange={()=>{pageOffset=0;}}><option value={false}>{SORT_LABELS[sortKind][0]}</option><option value={true}>{SORT_LABELS[sortKind][1]}</option></select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label></span>
         </div>
         {#each filters as f, i}
-          <form class="tools" onsubmit={(e)=>{e.preventDefault();applyFilters();}}>
-            <span class="lbl">{i ? 'And' : 'Where'}</span>
-            <label class="select"><select aria-label="Field" bind:value={f.column} onchange={()=>{f.op=kindOf(f.column).ops[0]; f.value=kindOf(f.column).editor==='check' ? 'true' : '';}}><option value="name">Name</option>{#each grid?.columns ?? [] as c (c.id)}<option value={c.id}>{c.label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+          <form class="tools filter" onsubmit={(e)=>{e.preventDefault();applyFilters();}} onchange={applyFilters}>
+            <span class="lbl wide">{i ? 'And' : 'Where'}</span><span class="group">
+            <label class="select"><select aria-label="Field" bind:value={f.column} onchange={()=>{f.op=kindOf(f.column).ops[0]; f.value=kindOf(f.column).editor==='check' ? 'true' : kindOf(f.column).editor==='select' ? columnOf(f.column)?.options[0] ?? '' : '';}}><option value="name">Name</option>{#each grid?.columns ?? [] as c (c.id)}<option value={c.id}>{c.label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
             <label class="select"><select aria-label="Condition" bind:value={f.op}>{#each kindOf(f.column).ops as op (op)}<option value={op}>{OP_LABELS[kindOf(f.column).sort]?.[op] ?? OP_LABELS.text[op]}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
             {#if f.op !== 'blank' && kindOf(f.column).editor !== 'check'}
               {#if kindOf(f.column).editor === 'select' && columnOf(f.column)?.options.length}<label class="select"><select aria-label="Value" bind:value={f.value}>{#each columnOf(f.column)?.options ?? [] as o (o)}<option value={o}>{o}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
-              {:else}<input aria-label="Value" type={kindOf(f.column).editor === 'date' ? 'date' : 'text'} inputmode={kindOf(f.column).editor === 'decimal' ? 'decimal' : undefined} bind:value={f.value} maxlength="400" />{/if}
+              {:else}<input class="value" aria-label="Value" placeholder="Value" type={kindOf(f.column).editor === 'date' ? 'date' : 'text'} inputmode={kindOf(f.column).editor === 'decimal' ? 'decimal' : undefined} bind:value={f.value} maxlength="400" />{/if}
             {/if}
-            <button class="btn">Apply</button><button type="button" class="btn" aria-label="Remove filter" onclick={()=>removeFilter(i)}>×</button>
+            <button type="button" class="btn remove" aria-label="Remove filter" onclick={()=>removeFilter(i)}>×</button></span>
           </form>
         {/each}
-        <div class="tools narrow"><button class="btn" onclick={()=>{tools=false;void inspectOriginals('column');}}>Original columns</button><button class="btn" onclick={()=>{tools=false;void inspectOriginals('person_fields');}}>Original People fields</button></div>
+        <div class="tools narrow originals"><button class="btn" onclick={()=>{tools=false;void inspectOriginals('column');}}>Original columns</button><button class="btn" onclick={()=>{tools=false;void inspectOriginals('person_fields');}}>Original People fields</button></div>
       </div>
       {#if editing}<CellDialog {...editing} close={()=>editing=undefined} save={(value)=>change({op:'cell',row:editing!.row,column:editing!.column.id,value})} />{/if}
       {#if typing}<ColumnDialog column={typing} close={()=>typing=undefined} save={(type,options)=>{filters=[];appliedFilters=[];return change({op:'column_type',table:active,column:typing!.id,type,options});}} />{/if}
@@ -250,11 +255,29 @@
   .sheet :global(input[type=checkbox]) { width:18px; min-width:18px; height:18px; min-height:18px; }
   .sheet :global(input:focus) { border-color:var(--rule); background:#fff; }
   .mtitle, .mbtn, .narrow { display:none; }
+  /* Quiet controls: soft outline, one typeface, dark only for the primary or active one. */
+  .pagehead .btn, .pagebody :global(.btn) { font:13px var(--ui); border-color:var(--rule); background:#fff; }
+  .pagehead .btn:hover:not(:disabled), .pagebody :global(.btn:hover:not(:disabled)) { border-color:#8a8a84; }
+  .pagehead .btn.dark, .pagebody :global(.btn.dark) { background:var(--ink); border-color:var(--ink); color:#fff; }
+  .pagebody :global(.btn:disabled) { opacity:.45; }
+  .tabs .btn:not(.dark), .originals .btn, .sheet .btn, .sortline > .btn { border-color:transparent; background:transparent; color:#66665f; }
+  .tabs .btn:not(.dark):hover, .originals .btn:hover, .sheet .btn:hover, .sortline > .btn:hover:not(:disabled) { color:var(--ink); background:#ecece6; border-color:transparent; }
+  .originals { gap:2px; }
+  /* Sort and each filter read as one joined control. */
+  .group { display:inline-flex; align-items:stretch; min-width:0; max-width:100%; background:#fff; border:1px solid var(--rule); border-radius:8px; }
+  .group:focus-within { border-color:#8a8a84; }
+  .group .select + .select, .group .value, .group .remove { border-left:1px solid var(--rule); }
+  .group select, .group input { border:0; background:transparent; }
+  .group input { border-radius:0; }
+  .group .value { border-width:0 0 0 1px; }
+  .pagebody .group .remove { border-width:0 0 0 1px; border-style:solid; border-color:var(--rule); border-radius:0 7px 7px 0; background:transparent; color:#66665f; }
+  .filter { flex-wrap:nowrap; }
+  .group input:focus, .group input:focus-visible { outline:none; }
   @media (max-width:720px) {
     .pagehead, .wide, .wide-text, .bar:not(.open) { display:none; }
     .narrow { display:flex; }
     .mtitle { display:block; flex:1; min-width:0; margin:0 4px 0 0; font-size:16px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    .mbtn { display:inline-block; flex:none; min-height:32px; padding:0 10px; font:12px var(--mono); border:1px solid var(--rule); border-radius:6px; background:none; color:var(--ink); }
+    .mbtn { display:inline-block; flex:none; min-height:32px; padding:0 10px; font:13px var(--ui); border:1px solid var(--rule); border-radius:6px; background:#fff; color:var(--ink); }
     .mbtn.on { background:var(--ink); border-color:var(--ink); color:#fff; }
     .pagebody { display:flex; flex-direction:column; overflow-x:hidden; }
     .pagebody > * { flex:none; min-width:0; }
@@ -267,6 +290,17 @@
     .btn,select { min-height:32px; }
     .btn { padding:2px 9px; }
     .bar { padding:2px 0; }
+    .sortline { flex-wrap:nowrap; }
+    .sortline .wide { display:none; }
+    .filter .group { flex:1; }
+    .filter .select { flex:0 1 auto; }
+    /* With no value box, the last dropdown takes the spare width. */
+    .filter:not(:has(.value)) .select:last-of-type { flex:1; }
+    .filter select { width:100%; padding-left:8px; padding-right:22px; text-overflow:ellipsis; }
+    .filter .select svg { right:6px; }
+    .filter .value { flex:1 1 0; width:0; min-width:64px; }
+    .pagebody .filter .remove { flex:none; min-width:32px; padding:0; }
+    .originals .btn { font-size:12px; }
     .original { margin:6px 10px; max-height:55%; overflow:auto; }
     .sh th { padding:5px 8px; }
     .sh td { padding:2px 8px; vertical-align:middle; }
@@ -278,7 +312,7 @@
     .sheet td:first-child :global(input) { min-width:0; max-width:128px; font-weight:600; }
     .grid td > div { display:inline; margin-right:6px; }
     .grid td > form { white-space:normal; min-width:200px; }
-    .sheet .btn { min-height:28px; min-width:28px; padding:0 8px; border-color:var(--rule); white-space:nowrap; }
+    .sheet .btn { min-height:28px; min-width:28px; padding:0 8px; white-space:nowrap; }
     textarea { width:100%; box-sizing:border-box; }
     .tools > label:has(textarea) { width:100%; }
     .shared { table-layout:fixed; }
