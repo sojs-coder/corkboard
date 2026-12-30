@@ -134,7 +134,7 @@ async function showStructured(account: string, cells: Cell[]) {
 type Column = {id:string;label:string;slug:string;feed:boolean;type:Kind;options:string[];fixed:boolean;typeFixed:boolean};
 // Imported columns the app owns: editing them here would break files, types or sync.
 const APP_COLUMNS = ['kind','file_id','file_name','people','source'];
-async function tableColumns(db: Pick<PoolClient,'query'>, account: string, table: string): Promise<Column[]> {
+export async function tableColumns(db: Pick<PoolClient,'query'>, account: string, table: string): Promise<Column[]> {
   const {rows} = await db.query<{id:string;label:string;slug:string;position:number;tslug:string;type:string|null;options:string[]|null;legacy:string|null;choices:unknown;source:string|null;field:string|null}>(
     `select c.id,c.label,c.slug,c.position,t.slug as tslug,ct.type,ct.options,lc.type as legacy,to_jsonb(lc.options) as choices,f.source,f.config->>'field' as field
      from cork_tables.all_columns c join cork_tables.tables t on t.id=c.table_id
@@ -157,7 +157,8 @@ const asDate = (e: string) => String.raw`case when ${e} ~ '^\d{4}-\d{2}-\d{2}' t
 const asChecked = (e: string) => `coalesce(lower(btrim(${e})) in ('true','yes','1'),false)`;
 /** Tables where "All projects" also lists rows shared by other members. Custom tables stay the owner's. */
 const SHARED_TABLES = ['people','items','tasks','quick_notes'];
-export async function readGrid(account: string, input: z.infer<typeof queryGrid>) {
+/** A page holds 200 rows. The SQL editor asks for a whole table with its own limit; no request can. */
+export async function readGrid(account: string, input: z.infer<typeof queryGrid>, limit = 200) {
   const db = pool();
   await ensureFeedTables();
   const table = (await db.query<{slug:string}>('select slug from cork_tables.tables where id=$1 and account_id=$2',[input.table,account])).rows[0];
@@ -243,11 +244,11 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
       from base b join cork_tables.rows r on r.id=b.id left join cork_tables.legacy_rows a on a.id=r.id
         left join x on x.row_id=r.id
       ${sql.length ? `where ${sql.join(' and ')}` : ''}
-      order by ${order}, r.id limit 201 offset ${offsetBound}`,params);
-    const shown = rows.slice(0,200) as ((typeof rows)[number] & {locked?:string[]})[];
+      order by ${order}, r.id limit ${Math.trunc(limit)+1} offset ${offsetBound}`,params);
+    const shown = rows.slice(0,limit) as ((typeof rows)[number] & {locked?:string[]})[];
     await showStructured(account, shown.flatMap(r=>columns.flatMap(c=>r.cells[c.id] ? [{fixed:r.imported && c.fixed,many:!!COLUMN_KINDS[c.type].many,value:r.cells[c.id],
       set:(t:string)=>{r.cells[c.id]=t; (r.locked??=[]).push(c.id);}}] : [])));
-    return {columns, rows:shown, truncated:rows.length>200};
+    return {columns, rows:shown, truncated:rows.length>limit};
   } finally {
     try { await client.query('rollback'); client.release(); } catch { client.release(true); }
   }
