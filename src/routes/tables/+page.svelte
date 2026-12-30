@@ -140,7 +140,7 @@
   {#if !sharedProject && active}<button class="mbtn" class:on={tools} aria-expanded={tools} aria-controls="table-tools" onclick={()=>tools=!tools}>Filter{filters.length ? ` (${filters.length})` : ''}</button>{/if}
 {/snippet}
 <Shell {mobileBar} {mobileNav}>
-  <header class="pagehead"><h1>{title}</h1><div class="head-actions">{#if data.writable}<button class="btn" onclick={()=>begin('note')}>+ Quick note</button><button class="btn dark" onclick={()=>begin('table')}>+ New table</button>{:else}<span class="lbl">Read-only preview</span>{/if}</div></header>
+  <header class="pagehead"><h1>{title}</h1><div class="head-actions">{#if data.writable}<button class="btn" onclick={()=>begin('note')}>+ Quick note</button><button class="btn dark" onclick={()=>begin('table')}>+ New table</button>{:else}<span class="lbl">Read-only</span>{/if}</div></header>
   <div class="pagebody">
     <div class="tools wide originals"><button class="btn" onclick={()=>inspectOriginals('column')}>Original columns</button><button class="btn" onclick={()=>inspectOriginals('person_fields')}>Original People fields</button>{#if data.writable && active && !sharedProject}<button class="btn" aria-expanded={feeds} onclick={()=>feeds=!feeds}>Data feeds</button>{/if}</div>
     {#if feeds && active && !sharedProject && grid}{#key active}<FeedPanel table={active} tableName={title} columns={grid.columns} issues={data.tables.find(t=>t.id===active)?.slug==='tasks'} changed={refresh} close={()=>feeds=false} />{/key}{/if}
@@ -196,7 +196,7 @@
       {:else}<p class="tools" role="status">Loading project</p>{/if}
     {:else if active}
       <div class="bar" class:open={tools} id="table-tools">
-        <div class="fchips"><b class="wide">Filters</b><button class="btn wide" title="Raw SQL is not enabled in this draft" disabled>Edit SQL</button>
+        <div class="fchips"><b class="wide">Filters</b><button class="btn wide" title="Raw SQL is not enabled" disabled>Edit SQL</button>
           <button class="fchip add" onclick={()=>viewing=filters.length} disabled={filters.length>=8}>+ Filter</button>
           <button class="fchip" aria-label={`Sort by ${columnName(sortBy)}`} onclick={()=>viewing='sort'}><span aria-hidden="true">{descending ? '↓' : '↑'}</span><span class="name">{columnName(sortBy)}</span></button>
           {#each filters as f, i}
