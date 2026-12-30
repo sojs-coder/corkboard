@@ -11,14 +11,18 @@ export function parseStructured(value: string): unknown[] | Record<string, unkno
 
 const ID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/i;
 
-/** One line for a cell. `names` turns linked ids into the linked card's first line. */
+/** The entries of a stored list. `names` turns linked ids into the linked card's first line. */
+export function structuredItems(v: unknown[], names: Map<string, string>): string[] {
+  const unresolved = (x: unknown) => typeof x === "string" && ID.test(x) && !names.has(x);
+  const known = v.filter((x) => !unresolved(x)).map((x) => structuredText(x, names)).filter(Boolean);
+  const unknown = v.filter(unresolved).length;
+  if (unknown) known.push(`${unknown} ${unknown === 1 ? "link" : "links"}`);
+  return known;
+}
+
+/** One line for a cell. */
 export function structuredText(v: unknown, names: Map<string, string>): string {
-  if (Array.isArray(v)) {
-    const unknown = v.filter((x) => typeof x === "string" && ID.test(x) && !names.has(x)).length;
-    const known = v.filter((x) => !(typeof x === "string" && ID.test(x) && !names.has(x))).map((x) => structuredText(x, names)).filter(Boolean);
-    if (unknown) known.push(`${unknown} ${unknown === 1 ? "link" : "links"}`);
-    return known.join(", ");
-  }
+  if (Array.isArray(v)) return structuredItems(v, names).join(", ");
   if (v && typeof v === "object") {
     const o = v as Record<string, unknown>;
     if (typeof o.name === "string") return o.name;
