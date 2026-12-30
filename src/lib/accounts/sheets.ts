@@ -114,8 +114,8 @@ export async function updateTask(accountId: string, id: string, patch: TaskInput
   return r.rows[0] ? getTask(accountId, id, db) : null;
 }
 
-export async function deleteTask(accountId: string, id: string): Promise<boolean> {
-  const r = await pool().query(`delete from cb_tasks t where t.id = $2 and ${VISIBLE}`, [accountId, id]);
+export async function deleteTask(accountId: string, id: string, db: QueryDb = pool()): Promise<boolean> {
+  const r = await db.query(`delete from cb_tasks t where t.id = $2 and ${VISIBLE}`, [accountId, id]);
   return (r.rowCount ?? 0) > 0;
 }
 

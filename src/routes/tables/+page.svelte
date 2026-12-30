@@ -1,8 +1,12 @@
 <script lang="ts">
   import Shell from '#lib/components/Shell.svelte';
   import FeedPanel from '#lib/components/FeedPanel.svelte';
-  import { send } from '#lib/components/api';
-  import { invalidateAll } from '$app/navigation';
+  import { send, newId } from '#lib/components/api';
+  import { invalidateAll, replaceState } from '$app/navigation';
+  import { page } from '$app/state';
+  import { untrack } from 'svelte';
+  import RowDialog from '#lib/components/RowDialog.svelte';
+  import type { RowSource } from '#lib/accounts/tables';
   import { recordText } from '#lib/accounts/cellText';
   import TableCell from '#lib/components/TableCell.svelte';
   import CellDialog from '#lib/components/CellDialog.svelte';
@@ -25,7 +29,7 @@
   // Set by the app itself; editing them here would break files, types or sync.
   const fixed = ['kind','file_id','file_name','people','source'];
   type Column = {id:string,label:string,slug:string,feed:boolean,type:Kind,options:string[],fixed:boolean,typeFixed:boolean};
-  type Grid = {columns:Column[]; rows:{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:Link[],imported:boolean,locked?:string[]}[]; truncated:boolean};
+  type Grid = {columns:Column[]; rows:{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:Link[],imported:boolean,own:boolean,source:RowSource|null,locked?:string[]}[]; truncated:boolean};
   let pageOffset=$state(0), projectOffset=$state(0), originalOffset=$state(0);
   let original=$state<Original>(), originals=$state<Originals>(), originalsKind=$state<OriginalKind>(), detailError=$state('');
   let detailSeq=0;
@@ -73,12 +77,89 @@
     } catch (e) { if (generation===targetSeq) linkError=(e as Error).message; }
   }
   const blank = ():Filter => ({column:'name',op:'contains',value:''});
-  $effect(() => { if (!active && data.tables.length) active = data.tables[0].id; });
+  // ?table= and ?project= are the address of a view.
+  let scope = $state(''), pins = $state(false), opened = $state<string>(), picked = $state<string[]>([]), keep = $state(''), filePicker = $state<HTMLInputElement>();
+  $effect(() => {
+    const wanted = page.url.searchParams.get('table'), project = page.url.searchParams.get('project') ?? '';
+    untrack(() => {
+      const table = data.tables.find(t=>t.slug===wanted) ?? data.tables.find(t=>t.id===active) ?? data.tables.find(t=>t.slug==='tasks') ?? data.tables[0];
+      const next = data.projects.some(p=>p.id===project) ? project : '';
+      if (table && (table.id!==active || next!==scope)) { scope = next; pick(table.id); }
+    });
+  });
+  function address() {
+    const url = new URL(page.url.href);
+    const slug = data.tables.find(t=>t.id===active)?.slug;
+    if (slug) url.searchParams.set('table',slug);
+    if (scope) url.searchParams.set('project',scope); else url.searchParams.delete('project');
+    replaceState(url,{});
+  }
+  function choose(id:string) { pick(id); address(); }
+  function setScope(id:string) { scope = id; pick(active); address(); void refresh(); }
+  const current = $derived(data.tables.find(t=>t.id===active)?.slug);
+  const scoped = $derived(data.projects.find(p=>p.id===scope));
+  // Said before anything is added, so nobody is surprised by who can see it.
+  const destination = $derived(scoped
+    ? `Adds to ${scoped.name}${scoped.others ? `, shared: ${scoped.others} other ${scoped.others===1 ? 'person' : 'people'} can see it` : ', only you'}.`
+    : current==='tasks' ? 'Adds a task only you can see.'
+    : data.ownProject ? `Adds to ${data.ownProject.name}, only you.` : 'Every project you own is shared. Choose one first.');
+  const openedRow = $derived(grid?.rows.find(r=>r.id===opened));
+  $effect(() => { if (!picked.includes(keep)) keep = picked[0] ?? ''; });
+  async function act(work:()=>Promise<unknown>) {
+    error=''; busy=true;
+    try { await work(); await refresh(); } catch (e) { error=(e as Error).message; }
+    finally { busy=false; }
+  }
+  const newProject = () => {
+    const name = prompt('Project name')?.trim();
+    if (!name) return;
+    void act(async()=>{ const made = await send('POST','/api/boards',{name}) as {id:string}; await invalidateAll(); setScope(made.id); });
+  };
+  const syncGithub = () => act(()=>send('POST',`/api/boards/${encodeURIComponent(scope)}/github`));
+  // With a project chosen, a merge stays inside it. Without one it reaches every project, so say which.
+  const mergePicked = () => void act(async()=>{
+    const names = [...picked], into = keep, board = scope || undefined;
+    let reach = `Only contacts in ${scoped?.name} change.`;
+    if (!board) {
+      const found = await send('POST','/api/people/merge',{names,preview:true}) as {cards:number;projects:string[]};
+      reach = `This changes ${found.cards} contact cards in every project that has these names, shared ones included: ${found.projects.join(', ')}. Your tasks and People values that use these names change too.`;
+    }
+    if (!confirm(`Merge ${names.join(', ')} into "${into}"?\n\n${reach}`)) return;
+    await send('POST','/api/people/merge',{names,keep:into,board}); picked=[];
+  });
+  const mergeDuplicates = () => {
+    const where = scoped ? `in ${scoped.name}` : 'in every project you belong to, shared ones included';
+    if (confirm(`Merge contact cards that share a name ${where}? Each project keeps one card per name.`)) void act(()=>send('POST','/api/people/merge',{board:scope || undefined}));
+  };
+  /** Each file becomes an Items row, in the chosen project or the default one. */
+  function upload(files:FileList|null) {
+    const board = scope;
+    if (!files?.length) return;
+    if (!board) { error='Choose a project for the file first.'; return; }
+    // Copied now: the input is cleared as soon as this returns.
+    const chosen=[...files];
+    void act(async()=>{
+      // Asked with the membership as it is now, not as it was when the page loaded.
+      const now = (await send('GET','/api/boards') as {id:string;name:string;members:number}[]).find(b=>b.id===board);
+      if (!now) throw new Error('That project is no longer available.');
+      const who = now.members>1 ? `shared: ${now.members-1} other ${now.members===2 ? 'person' : 'people'} can see it` : 'only you';
+      if (!confirm(`Upload ${chosen.length} ${chosen.length===1 ? 'file' : 'files'} to ${now.name} (${who})?`)) return;
+      for (const f of chosen) {
+        const body = new FormData(); body.append('file',f);
+        const res = await fetch(`/api/files?board=${encodeURIComponent(board)}`,{method:'POST',body});
+        if (!res.ok) throw new Error(res.status===413 ? `${f.name} is too large.` : `Couldn't upload ${f.name}.`);
+        const meta = await res.json() as {id:string;name:string;mime:string};
+        const photo = meta.mime.startsWith('image/');
+        await send('POST',`/api/items?board=${encodeURIComponent(board)}`,{id:newId(),kind:photo ? 'photo' : 'file',x:0,y:0,w:220,h:180,
+          text:meta.name,fileId:meta.id,fileName:meta.name,mime:meta.mime});
+      }
+    });
+  }
   async function refresh() {
     if (!active) return;
     const seqNow = ++seq;
     try {
-      const fresh = await send('POST','/api/tables-draft',{query:{table:active, filters, sortBy, descending, offset:pageOffset}}) as Grid;
+      const fresh = await send('POST','/api/tables-draft',{query:{table:active, filters, sortBy, descending, offset:pageOffset, project:scope || undefined, pins}}) as Grid;
       if (seqNow === seq) grid = fresh;
     } catch (e) { if (seqNow === seq) error = (e as Error).message; }
   }
@@ -87,14 +168,14 @@
     error = ''; busy = true;
     try {
       const result = await send('POST','/api/tables-draft',input) as {id:string,table?:string};
-      if (input.op === 'table') { await invalidateAll(); pick(result.id); }
-      else if (input.op === 'quick_note' && result.table) { await invalidateAll(); pick(result.table); await refresh(); }
+      if (input.op === 'table') { await invalidateAll(); choose(result.id); }
+      else if (input.op === 'quick_note' && result.table) { await invalidateAll(); choose(result.table); await refresh(); }
       else await refresh();
       return true;
     } catch (e) { error = (e as Error).message; return false; }
     finally { busy = false; }
   }
-  function pick(id:string) { feeds=false; editing=undefined; typing=undefined; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; viewing = undefined; descending = false; sortBy = 'name'; error = ''; }
+  function pick(id:string) { opened=undefined; picked=[]; feeds=false; editing=undefined; typing=undefined; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; viewing = undefined; descending = false; sortBy = 'name'; error = ''; }
   // The dialog that is open: a filter (its place in the list, or the end for a new one) or the sort.
   let viewing = $state<number|'sort'>();
   const columnName = (id:string) => id==='name' ? 'Name' : columnOf(id)?.label ?? 'Column';
@@ -110,19 +191,20 @@
     filters = typeof viewing==='number' && viewing<filters.length ? filters.map((f,i)=>i===viewing ? next : f) : [...filters,next];
   }
   function removeFilter(i:number) { pageOffset=0; filters = filters.filter((_,n)=>i!==n); }
-  function begin(kind:typeof naming) { naming = kind; label = ''; newType = 'text'; newOptions = ''; note = ''; noteProject = ''; }
+  function begin(kind:typeof naming) { if (kind==='row') void invalidateAll(); naming = kind; label = ''; newType = 'text'; newOptions = ''; note = ''; noteProject = ''; }
   // Phones: tables live in the sidebar drawer, filters and sort behind one button.
   let tools = $state(false), feeds = $state(false);
   const title = $derived(sharedProject ? (data.projects.find(p=>p.id===sharedProject)?.name ?? 'Project') : (data.tables.find(t=>t.id===active)?.label ?? 'Tables'));
   const mobileNav = $derived([
     {label:'Tables', items:[
-      ...data.tables.map(t=>({id:t.id, label:t.label, on:!sharedProject && active===t.id, run:()=>pick(t.id)})),
+      ...data.tables.map(t=>({id:t.id, label:t.label, on:!sharedProject && active===t.id, run:()=>choose(t.id)})),
       ...(data.writable ? [{id:'new', label:'+ New table', ghost:true, run:()=>begin('table')}] : []),
       ...(data.writable && active && !sharedProject ? [{id:'feeds', label:'Data feeds', ghost:true, run:()=>{feeds=true;tools=false;}}] : []),
       {id:'original-columns', label:'Original columns', ghost:true, run:()=>void inspectOriginals('column')},
       {id:'original-people', label:'Original People fields', ghost:true, run:()=>void inspectOriginals('person_fields')},
     ]},
-    ...(data.projects.length ? [{label:'Shared with project', items:data.projects.map(p=>({id:p.id, label:p.name, on:sharedProject===p.id, run:()=>void openProject(p.id)}))}] : []),
+    {label:'Project filter', items:[{id:'all-projects', label:'All projects', on:!scope, run:()=>setScope('')},
+      ...data.projects.map(p=>({id:`project-${p.id}`, label:p.name, on:scope===p.id, run:()=>setScope(p.id)}))]},
   ]);
   async function commit() {
     if (naming === 'note' && note.trim()) {
@@ -130,7 +212,7 @@
       return;
     }
     if (!naming || !label.trim()) return;
-    const fields = naming === 'row' ? {op:'add',name:label,table:active} : naming === 'column' ? {op:'column',label,table:active,type:newType,options:splitOptions(newOptions)} : {op:naming,label,table:active};
+    const fields = naming === 'row' ? {op:'add',name:label,table:active,project:scope || undefined} : naming === 'column' ? {op:'column',label,table:active,type:newType,options:splitOptions(newOptions)} : {op:naming,label,table:active};
     if (await change(fields)) begin(null);
   }
 </script>
@@ -161,11 +243,30 @@
       {:else if !detailError}<p role="status">Loading originals</p>{/if}
       </section>
     {/if}
-    {#if data.tables.length}<div class="tabs wide" aria-label="Tables">{#each data.tables as t (t.id)}<button class="btn" class:dark={active===t.id} onclick={()=>pick(t.id)}>{t.label}</button>{/each}</div>{/if}
-    {#if data.projects.length}<div class="tools" class:wide={!sharedProject}>
-      <label class="select wide"><select aria-label="Project view" value={sharedProject} onchange={(e)=>openProject(e.currentTarget.value)}><option value="">My tables</option>{#each data.projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
-      {#if sharedProject}<span class="lbl">Rows shared with this project</span>{/if}
-    </div>{/if}
+    {#if data.tables.length}<div class="tabs wide" aria-label="Tables">{#each data.tables as t (t.id)}<button class="btn" class:dark={active===t.id} onclick={()=>choose(t.id)}>{t.label}</button>{/each}</div>{/if}
+    <div class="tools projectbar">
+      <label class="select"><select aria-label="Project" value={scope} onchange={(e)=>setScope(e.currentTarget.value)}><option value="">All projects</option>{#each data.projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+      {#if scoped}
+        <a class="btn" href={`/b/${encodeURIComponent(scoped.id)}/share`}>Project settings</a>
+        {#if scoped.github}<button class="btn" disabled={busy} onclick={syncGithub}>Sync GitHub</button>{/if}
+        <button class="btn" aria-pressed={!!sharedProject} onclick={()=>openProject(sharedProject ? '' : scope)}>{sharedProject ? 'Back to table' : 'All shared rows'}</button>
+      {/if}
+      {#if data.writable}<button class="btn" onclick={newProject}>+ Project</button>{/if}
+      {#if !sharedProject}
+        {#if current==='items'}
+          <button class="btn" aria-pressed={pins} class:dark={pins} onclick={()=>{pins=!pins;pageOffset=0;void refresh();}}>GitHub links</button>
+          {#if data.writable}<button class="btn" disabled={busy || !scope} title={scope ? undefined : 'Choose a project to add files'} onclick={()=>filePicker?.click()}>+ File</button>{/if}
+        {:else if current==='people' && data.writable}
+          {#if picked.length>1}
+            <span>Merge {picked.length} into</span>
+            <label class="select"><select aria-label="Name to keep" bind:value={keep}>{#each picked as n (n)}<option value={n}>{n}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
+            <button class="btn dark" disabled={busy} onclick={mergePicked}>Merge</button><button class="btn" onclick={()=>picked=[]}>Cancel</button>
+          {:else}<button class="btn" disabled={busy} onclick={mergeDuplicates}>Merge duplicates</button>{/if}
+        {/if}
+      {/if}
+      {#if current==='items' && data.writable && !sharedProject}<span class="lbl">{scope ? `Files: ${destination}` : 'Choose a project to add files.'}</span>{/if}
+      <input type="file" multiple hidden bind:this={filePicker} onchange={(e)=>{upload(e.currentTarget.files);e.currentTarget.value='';}} />
+    </div>
     {#if naming}<form class="tools" onsubmit={(e)=>{e.preventDefault();void commit();}}>
       {#if naming === 'note'}
         <label>Quick note<textarea rows="4" maxlength="10000" bind:value={note} placeholder="Type or use your keyboard microphone"></textarea></label>
@@ -173,7 +274,7 @@
           <label class="select"><select aria-label="Quick note project" bind:value={noteProject}><option value="">No project (private)</option>{#each data.projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
           {#if noteProject}<p>Project members will be able to see this note.</p>{/if}
         {/if}
-      {:else}<input aria-label={`${naming} name`} placeholder={naming === 'row' ? 'Name' : `${naming} name`} bind:value={label} />{/if}
+      {:else}{#if naming === 'row' && (current==='people' || current==='items' || current==='tasks')}<span class="lbl">{destination}</span>{/if}<input aria-label={`${naming} name`} placeholder={naming === 'row' ? 'Name' : `${naming} name`} bind:value={label} />{/if}
       {#if naming === 'column'}
         <label class="select"><select aria-label="Column type" bind:value={newType}>{#each KIND_IDS as k (k)}<option value={k}>{COLUMN_KINDS[k].label}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
         {#if COLUMN_KINDS[newType].options}<input aria-label="Options, separated by commas" placeholder="Options, comma separated" bind:value={newOptions} />{/if}
@@ -209,10 +310,12 @@
         remove={typeof viewing==='number' && viewing<filters.length ? ()=>removeFilter(viewing as number) : undefined} />{/if}
       {#if editing}<CellDialog {...editing} close={()=>editing=undefined} save={(value)=>change({op:'cell',row:editing!.row,column:editing!.column.id,value})} />{/if}
       {#if typing}<ColumnDialog column={typing} close={()=>typing=undefined} save={(type,options)=>{filters=[];return change({op:'column_type',table:active,column:typing!.id,type,options});}} />{/if}
+      {#if openedRow}{#key openedRow.id}<RowDialog name={openedRow.name} source={openedRow.source} deletable={data.writable && (openedRow.imported || openedRow.own)}
+        close={()=>opened=undefined} remove={()=>change({op:'delete',row:openedRow!.id})} changed={refresh} />{/key}{/if}
       {#if grid}
         <div class="sheet"><table class="sh grid"><thead><tr><th>Name</th>{#each grid.columns as c (c.id)}<th>{#if data.writable && !c.typeFixed}<button class="colhead" title={`${COLUMN_KINDS[c.type].label} column`} aria-label={`Set type of ${c.label}`} onclick={()=>typing=c}>{c.label}</button>{:else}{c.label}{/if}{#if c.feed}&nbsp;<span class="lbl">(feed)</span>{/if}</th>{/each}<th>Projects</th><th>Linked to</th><th>{#if data.writable}<button class="btn" onclick={()=>begin('column')}>+ Column</button>{/if}</th></tr></thead>
           <tbody>{#each grid.rows as r (r.id)}<tr>
-            <td><input aria-label="Name" size={Math.min(24,Math.max(3,r.name.length))} readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /></td>
+            <td class="namecell">{#if current==='people' && data.writable}<input type="checkbox" aria-label={`Select ${r.name}`} value={r.name} bind:group={picked} />{/if}<input aria-label="Name" size={Math.min(24,Math.max(3,r.name.length))} readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /><button class="btn" aria-label={`Open ${r.name}`} title="Open" onclick={()=>opened=r.id}>{r.source?.fileId ? '⎙' : '⤢'}</button></td>
             {#each grid.columns as c (c.id)}{@const locked=!data.writable || c.feed || (r.imported && c.fixed) || !!r.locked?.includes(c.id)}
               <td><TableCell column={c} value={r.cells[c.id] ?? ''} readonly={locked} save={(value)=>change({op:'cell',row:r.id,column:c.id,value})} open={()=>editing={row:r.id,name:r.name,column:c,value:r.cells[c.id] ?? '',readonly:locked}} /></td>{/each}
             <td>{#each r.projects as p (p.id)}<div>{p.name} {#if data.writable && !r.imported}<button class="btn" disabled={busy} aria-label={`Remove from ${p.name}`} onclick={()=>change({op:'unshare',row:r.id,project:p.id})}>×</button>{/if}</div>{/each}
@@ -222,7 +325,7 @@
                   <p>Project members will be able to see this row.</p><button class="btn" disabled={!project || busy}>Share row</button><button type="button" class="btn" onclick={()=>projectRow=''}>Cancel</button>
                 </form>
               {:else}<button class="btn" onclick={()=>{projectRow=r.id;project='';}}>+ Project</button>{/if}{/if}
-            </td><td>{#each r.links as l (l.id)}<span class="linked-row">{l.name}{l.color ? ` (${l.color})` : ''}</span>{/each}
+            </td><td>{#each r.links as l (l.id)}<span class="linked-row">{l.name}{l.color ? ` (${l.color})` : ''}{#if data.writable}<button class="btn" disabled={busy} aria-label={`Unlink ${l.name}`} onclick={()=>change({op:'unlink',row:r.id,link:l.id})}>×</button>{/if}</span>{/each}
               {#if data.writable}{#if linking === r.id}
                 <form onsubmit={lookup}><input aria-label="Find row to link" bind:value={search} maxlength="120" /><button class="btn" disabled={search.trim().length<2}>Find</button><button class="btn" type="button" onclick={()=>startLink('')}>Cancel</button></form>
                 {#if linkError}<p role="alert">{linkError}</p>{/if}
@@ -250,6 +353,8 @@
   .grid { width:auto; min-width:0; }
   .grid th, .grid td { padding-left:8px; padding-right:8px; }
   .linked-row { display:block; }
+  .namecell { white-space:nowrap; }
+  @media (max-width:720px) { .projectbar { flex-wrap:nowrap; overflow-x:auto; scrollbar-width:none; } .projectbar > * { flex:none; } }
   .original { margin:0 16px 12px; padding:8px 12px; border:1px solid var(--rule); border-radius:6px; max-width:840px; }
   .original header { display:flex; justify-content:space-between; align-items:center; }
   .original pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:36vh; overflow:auto; }

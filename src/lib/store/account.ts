@@ -97,6 +97,13 @@ export class BoardDbStore implements BoardStore {
     }
   }
 
+  /** An upload and its photo sizes, for a caller that already removed the item. */
+  async deleteFile(fileId: string) {
+    const ids = [fileId, ...PHOTO_SIZES.map((size) => photoKey(fileId, size))];
+    await this.pool.query("delete from cb_files where board_id = $1 and id = any($2)", [this.boardId, ids]);
+    await bucket()?.remove(ids.map((id) => key(this.boardId, id))).catch((err) => console.error("bucket cleanup:", err));
+  }
+
   async putLink(link: Link) {
     // The composite foreign keys refuse ends that aren't this board's items.
     await this.q(
