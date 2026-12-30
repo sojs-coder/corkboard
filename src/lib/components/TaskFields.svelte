@@ -4,7 +4,7 @@
   import { send } from './api';
 
   let {task, writable, changed}: {task:string; writable:boolean; changed:()=>Promise<void>} = $props();
-  type Editor = {sessions:{id:string;url:string;createdAt:string}[]; people:string[]; contacts:string[]; pinned:string; projects:{id:string;name:string;cards:{value:string;label:string}[]}[]};
+  type Editor = {relations:{id:string;name:string;links:{id:string;label:string}[]}[]; rows:{id:string;name:string;items:{value:string;label:string}[]}[]; sessions:{id:string;url:string;createdAt:string}[]; people:string[]; contacts:string[]; pinned:string; projects:{id:string;name:string;cards:{value:string;label:string}[]}[]};
   let editor = $state<Editor>(), error = $state(''), busy = $state(false);
   const path = $derived(`/api/tasks/${encodeURIComponent(task)}`);
   const load = async () => { editor = await send('POST','/api/tables-draft',{taskEditor:task}) as Editor; };
@@ -17,6 +17,7 @@
     finally { await load().catch(()=>{}); busy = false; }
   }
   const setPeople = (people:string[]) => run(()=>send('PATCH',path,{people}));
+  const setLinks = (column:string, ids:string[]) => run(()=>send('PATCH',path,{fields:{[column]:ids.length ? ids : null}}));
   // The task's own project, made the first time: its notes and files, as its board held them.
   async function openProject() {
     busy = true; error = '';
@@ -61,6 +62,25 @@
       {/each}
     </select>
   </label>
+  {#each editor.relations as r (r.id)}
+    {@const held = r.links.map((l)=>l.id)}
+    <div class="field">
+      <b>{r.name}</b>
+      <span class="people">
+        {#each r.links as l (l.id)}
+          <span class="sh-chip">{l.label}{#if writable}<button type="button" disabled={busy} aria-label={`Unlink ${l.label}`} onclick={()=>setLinks(r.id,held.filter((x)=>x!==l.id))}>×</button>{/if}</span>
+        {/each}
+        {#if writable}
+          <select aria-label={`Add to ${r.name}`} disabled={busy} value="" onchange={(e)=>{const v=e.currentTarget.value; e.currentTarget.value=''; if (v) void setLinks(r.id,[...held,v]);}}>
+            <option value="">+ Link</option>
+            {#each editor.rows as p (p.id)}
+              <optgroup label={p.name}>{#each p.items.filter((i)=>!held.includes(i.value)) as i (i.value)}<option value={i.value}>{i.label}</option>{/each}</optgroup>
+            {/each}
+          </select>
+        {/if}
+      </span>
+    </div>
+  {/each}
   {#if editor.sessions.length}
     <div class="field"><b>Sessions</b>
       {#each editor.sessions as s (s.id)}<a href={s.url} target="_blank" rel="noopener noreferrer">Session, {new Date(s.createdAt).toLocaleString()} ↗</a>{/each}
@@ -72,7 +92,7 @@
 <style>
   .field { display:flex; flex-direction:column; gap:4px; margin:10px 0; min-width:0; }
   .people { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-  .people .sh-chip { display:inline-flex; align-items:center; gap:2px; }
+  .people .sh-chip { display:inline-flex; align-items:center; gap:2px; max-width:100%; overflow:hidden; }
   .people button { border:0; background:none; cursor:pointer; min-width:28px; min-height:28px; }
   select { max-width:100%; min-height:34px; font:16px var(--ui); background:#fff; border:1px solid var(--rule); border-radius:6px; }
 </style>
