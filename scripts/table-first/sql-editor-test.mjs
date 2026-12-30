@@ -31,38 +31,54 @@ try {
   await call('/api/tasks',{cookie:a.cookie,body:{title:'Loose task'}});
   const sql = (who, text) => call('/api/sql',{cookie:who.cookie,body:{sql:text}});
   const names = async (who, text='select name from tasks order by name') => { const r = await sql(who,text); assert.equal(r.status,200,JSON.stringify(r.data)); return r.data.rows.map(x=>x[0]); };
+  const schema = async () => (await db.query(`select (select count(*) from pg_roles) roles, (select count(*) from pg_class) relations,
+    (select count(*) from pg_namespace) namespaces`)).rows[0];
+  assert.equal((await sql(a,'')).status,200); // the app creates its own feed tables on first use
+  const before = await schema();
 
   assert.deepEqual(await names(a),['Loose task','Secret task','Shared task']);
   assert.deepEqual(await names(b),['Shared task']);
   assert.deepEqual(await names(out),[]);
-  assert.deepEqual(await names(b,'select name from cork_read.rows order by name'),['Shared task']);
-  assert.deepEqual(await names(a,"select name from tasks where status='todo' and projects='Secret';"),['Secret task']);
+  assert.deepEqual(await names(a,"-- mine\nselect name from tasks where status='todo' and projects='Secret';"),['Secret task']);
+  assert.deepEqual(await names(a,"with t as (select * from TASKS) select count(*) from t"),['3']);
   const listed = (await sql(a,'')).data.tables.find(t=>t.name==='tasks').columns;
   assert.ok(listed.includes('status') && listed.includes('due'));
+  assert.deepEqual((await sql(a,'select 1 as x, 2 as x')).data.rows,[['1','2']]);
 
-  // Nothing typed reaches past the views, changes anything, or runs a second statement.
+  // Only queries run, and there is nothing outside the copied rows to reach.
   for (const text of [
-    'select * from cb_accounts','select * from public.cb_tasks','select * from cork_tables.rows','select * from cork_tables.readers',
-    "delete from tasks", "update cork_read.rows set name='x'", 'drop view tasks', 'create table x(a int)',
-    'with d as (delete from cork_read.rows returning 1) select * from d',
-    'select 1; select * from cb_accounts', 'select 1; commit; set role postgres', 'set role postgres', 'set session authorization postgres',
-    'select * from tasks for update', "select lo_create(0)", "select pg_read_file('postgresql.conf')", "select rolpassword from pg_authid",
-    "select nextval('x')",
-    "select set_config('role','postgres',false)", "select set_config('session_authorization','postgres',false)",
-    "select query_to_xml('select * from public.cb_accounts',true,false,'')",
+    'select * from cb_accounts','select * from pg_catalog.pg_roles','select * from cork_tables.rows',
+    'delete from tasks','drop table tasks','update tasks set name=1','insert into tasks(name) values(1)','create table x(a)',
+    "attach '/etc/passwd' as z","/* x */ attach ':memory:' as z",'pragma database_list',"vacuum into '/tmp/x'",'begin',
+    'with d as (select 1) delete from tasks',"select load_extension('x')","select readfile('/etc/passwd')",
   ]) {
     const r = await sql(b,text);
     assert.equal(r.status,400,text+' '+JSON.stringify(r.data));
   }
-  // Settings changed by one query are gone with its connection.
-  await sql(b,"select set_config('search_path','public',false)");
-  assert.deepEqual(await names(b),['Shared task']);
+  // A second statement is never run.
+  assert.deepEqual(await names(b,'select name from tasks; delete from tasks'),['Shared task']);
+  assert.deepEqual(await names(b,"select file from pragma_database_list"),['']);
+
+  // Result, memory and time budgets.
+  const big = await sql(a,'with recursive n(i) as (select 1 union all select i+1 from n where i<100000) select i from n');
+  assert.equal(big.data.rows.length,500); assert.equal(big.data.truncated,true);
+  const wide = await sql(a,"with recursive n(i) as (select 1 union all select i+1 from n where i<1000) select printf('%.*c',100000,'x') from n");
+  assert.equal(wide.data.truncated,true); assert.ok(JSON.stringify(wide.data).length < 2_300_000);
+  assert.equal((await sql(a,'select length(hex(zeroblob(900000000)))')).status,400);
+  assert.equal((await sql(a,'select length(hex(randomblob(400000000)))')).status,400);
+  assert.equal((await sql(a,'select 1')).status,200);
+  assert.match((await sql(a,'with recursive n(i) as (select 1 union all select i+1 from n) select count(*) from n')).data.error,/too long/);
+
   assert.equal((await call('/api/sql',{body:{sql:'select 1'}})).status,401);
   assert.equal((await call('/api/sql',{cookie:a.cookie,origin:'https://elsewhere.test',body:{sql:'select 1'}})).status,403);
-  assert.match((await sql(a,'select pg_sleep(20)')).data.error,/too long/);
+  // What is copied out of Postgres for one query is capped too.
+  await db.query("update cb_tasks set notes=repeat('x',11000000) where account_id=$1 and title='Loose task'",[a.id]);
+  assert.match((await sql(a,'select name from tasks')).data.error,/too much/);
   // Leaving the project takes the rows away on the next query.
   await db.query('delete from cb_board_members where board_id=$1 and account_id=$2',[shared,b.id]);
   assert.deepEqual(await names(b),[]);
-  assert.equal(await (await db.query("select count(*)::int n from cb_tasks where account_id=$1",[a.id])).rows[0].n,3);
+  assert.equal((await db.query("select count(*)::int n from cb_tasks where account_id=$1",[a.id])).rows[0].n,3);
+  // The editor changes nothing in Postgres: no roles, grants, relations or view edits.
+  assert.deepEqual(await schema(),before);
   console.log('ok: sql editor');
 } finally { await db.end(); }
