@@ -58,8 +58,45 @@ try {
   assert.equal((await op(out,{op:'cell',row:ada.id,column:col(mine,'email'),value:'x@example.test'})).status,409);
   assert.equal((await op(out,{op:'cell',row:ada.id,column:col(await grid(out,to.people),'email'),value:'x@example.test'})).status,409);
 
+  // A member's delete never discards the owner's table-only values.
+  assert.equal((await op(a,{op:'column',table:ta.people,label:'Private'})).status,200);
+  const secret = col(await grid(a,ta.people),'private');
+  const adaE = (await grid(a,ta.people)).data.rows.find(r=>r.name==='Ada F');
+  assert.equal((await op(a,{op:'cell',row:adaE.id,column:secret,value:'owner only'})).status,200);
+  assert.equal((await op(b,{op:'delete',row:adaE.id})).status,409);
+  assert.equal(await count('cork_tables.cells where row_id=$1 and column_id=$2',[adaE.id,secret]),1);
+  assert.equal(await count("cb_items where board_id=$1 and data->>'kind'='contact'",[project]),2);
+  assert.equal((await op(a,{op:'cell',row:adaE.id,column:secret,value:''})).status,200);
+
+  // A merge chosen inside a project leaves same-name cards elsewhere alone.
+  const other = (await call('/api/boards',{cookie:a.cookie,body:{name:'Elsewhere'}})).data.id;
+  for (const name of ['Ada F','Ada Fixture','Ada Fixture'])
+    assert.equal((await op(a,{op:'add',table:ta.people,name,project:other})).status,200);
+  const elsewhere = async () => (await db.query("select data->>'text' as n from cb_items where board_id=$1 order by 1",[other])).rows.map(r=>r.n);
+  const reach = (await call('/api/people/merge',{cookie:a.cookie,body:{names:['Ada Fixture','Ada F'],preview:true}})).data;
+  assert.equal(reach.cards,5);
+  assert.deepEqual(reach.projects.sort(),['Elsewhere','Fixture']);
+
+  // A member's edit adds no choices to the owner's column.
+  assert.equal((await op(a,{op:'column',table:ta.people,label:'Tags',type:'multi',options:['one']})).status,200);
+  assert.equal((await op(b,{op:'column',table:tb.people,label:'Tags',type:'multi'})).status,200);
+  const tagged = (await grid(a,ta.people,{project})).data.rows[0];
+  await op(b,{op:'cell',row:tagged.id,column:col(await grid(b,tb.people),'tags'),value:'["sneaky"]'});
+  assert.deepEqual((await grid(a,ta.people)).data.columns.find(c=>c.slug==='tags').options,['one']);
+
+  // With no project, a new record never lands somewhere shared.
+  assert.equal((await op(a,{op:'add',table:ta.items,name:'Loose note'})).status,200);
+  assert.equal(await count(`cb_items i where i.data->>'text'='Loose note' and exists (select 1 from cb_board_members m where m.board_id=i.board_id and m.account_id<>$1)`,[a.id]),0);
+  await db.query("delete from cb_items where data->>'text'='Loose note'");
+  // Many adds at once finish: each uses only its own connection.
+  const burst = await Promise.all(Array.from({length:25},(_,i)=>op(out,{op:'add',table:to.items,name:`Burst ${i}`})));
+  assert.deepEqual([...new Set(burst.map(r=>r.status))],[200]);
+
   // Merge, link, unlink.
-  assert.equal((await call('/api/people/merge',{cookie:a.cookie,body:{names:['Ada Fixture','Ada F'],keep:'Ada Fixture'}})).status,200);
+  assert.equal((await call('/api/people/merge',{cookie:a.cookie,body:{names:['Ada Fixture','Ada F'],keep:'Ada Fixture',board:project}})).status,200);
+  assert.deepEqual(names(await grid(a,ta.people,{project})),['Ada Fixture']);
+  assert.deepEqual(await elsewhere(),['Ada F','Ada Fixture','Ada Fixture']);
+  await db.query('delete from cb_items where board_id=$1',[other]);
   assert.deepEqual(names(await grid(a,ta.people)),['Ada Fixture']);
   const person = (await grid(a,ta.people)).data.rows[0];
   const note = (await grid(a,ta.items,{pins:false})).data.rows[0];
