@@ -6,6 +6,7 @@
   import { page } from '$app/state';
   import { untrack } from 'svelte';
   import RowDialog from '#lib/components/RowDialog.svelte';
+  import SqlPanel from '#lib/components/SqlPanel.svelte';
   import type { RowSource } from '#lib/accounts/tables';
   import { recordText } from '#lib/accounts/cellText';
   import TableCell from '#lib/components/TableCell.svelte';
@@ -178,7 +179,7 @@
     } catch (e) { error = (e as Error).message; return false; }
     finally { busy = false; }
   }
-  function pick(id:string) { only=''; opened=undefined; picked=[]; feeds=false; editing=undefined; typing=undefined; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; viewing = undefined; descending = false; sortBy = 'name'; error = ''; }
+  function pick(id:string) { querying=false; only=''; opened=undefined; picked=[]; feeds=false; editing=undefined; typing=undefined; void openProject(''); startLink(''); active = id; pageOffset=0; grid = undefined; filters = []; viewing = undefined; descending = false; sortBy = 'name'; error = ''; }
   // The dialog that is open: a filter (its place in the list, or the end for a new one) or the sort.
   let viewing = $state<number|'sort'>();
   const columnName = (id:string) => id==='name' ? 'Name' : columnOf(id)?.label ?? 'Column';
@@ -196,13 +197,14 @@
   function removeFilter(i:number) { pageOffset=0; filters = filters.filter((_,n)=>i!==n); }
   function begin(kind:typeof naming) { if (kind==='row') void invalidateAll(); naming = kind; label = ''; newType = 'text'; newOptions = ''; note = ''; noteProject = ''; }
   // Phones: tables live in the sidebar drawer, filters and sort behind one button.
-  let tools = $state(false), feeds = $state(false);
+  let tools = $state(false), feeds = $state(false), querying = $state(false);
   const title = $derived(sharedProject ? (data.projects.find(p=>p.id===sharedProject)?.name ?? 'Project') : (data.tables.find(t=>t.id===active)?.label ?? 'Tables'));
   const mobileNav = $derived([
     {label:'Tables', items:[
       ...data.tables.map(t=>({id:t.id, label:t.label, on:!sharedProject && active===t.id, run:()=>choose(t.id)})),
       ...(data.writable ? [{id:'new', label:'+ New table', ghost:true, run:()=>begin('table')}] : []),
       ...(data.writable && active && !sharedProject ? [{id:'feeds', label:'Data feeds', ghost:true, run:()=>{feeds=true;tools=false;}}] : []),
+      ...(active && !sharedProject ? [{id:'sql', label:'SQL', ghost:true, run:()=>{querying=true;tools=false;}}] : []),
       {id:'original-columns', label:'Original columns', ghost:true, run:()=>void inspectOriginals('column')},
       {id:'original-people', label:'Original People fields', ghost:true, run:()=>void inspectOriginals('person_fields')},
     ]},
@@ -222,7 +224,7 @@
 {#snippet mobileBar()}
   <h1 class="mtitle">{title}</h1>
   {#if data.writable}<button class="mbtn" onclick={()=>begin('note')}>+ Note</button>{:else}<span class="lbl">Read-only</span>{/if}
-  {#if !sharedProject && active}<button class="mbtn" class:on={tools} aria-expanded={tools} aria-controls="table-tools" onclick={()=>tools=!tools}>Filter{filters.length ? ` (${filters.length})` : ''}</button>{/if}
+  {#if !sharedProject && active && !querying}<button class="mbtn" class:on={tools} aria-expanded={tools} aria-controls="table-tools" onclick={()=>tools=!tools}>Filter{filters.length ? ` (${filters.length})` : ''}</button>{/if}
 {/snippet}
 <Shell {mobileBar} {mobileNav}>
   <header class="pagehead"><h1>{title}</h1><div class="head-actions">{#if data.writable}<button class="btn" onclick={()=>begin('note')}>+ Quick note</button><button class="btn dark" onclick={()=>begin('table')}>+ New table</button>{:else}<span class="lbl">Read-only</span>{/if}</div></header>
@@ -247,6 +249,7 @@
       </section>
     {/if}
     {#if data.tables.length}<div class="tabs wide" aria-label="Tables">{#each data.tables as t (t.id)}<button class="btn" class:dark={active===t.id} onclick={()=>choose(t.id)}>{t.label}</button>{/each}</div>{/if}
+    {#if !querying}
     <div class="tools projectbar">
       <label class="select"><select aria-label="Project" value={scope} onchange={(e)=>setScope(e.currentTarget.value)}><option value="">All projects</option>{#each data.projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}</select><svg viewBox="0 0 12 12" aria-hidden="true"><path d="m2 4 4 4 4-4" /></svg></label>
       {#if scoped}
@@ -270,6 +273,7 @@
       {#if current==='items' && data.writable && !sharedProject}<span class="lbl">{scope ? `Files: ${destination}` : 'Choose a project to add files.'}</span>{/if}
       <input type="file" multiple hidden bind:this={filePicker} onchange={(e)=>{upload(e.currentTarget.files);e.currentTarget.value='';}} />
     </div>
+    {/if}
     {#if naming}<form class="tools" onsubmit={(e)=>{e.preventDefault();void commit();}}>
       {#if naming === 'note'}
         <label>Quick note<textarea rows="4" maxlength="10000" bind:value={note} placeholder="Type or use your keyboard microphone"></textarea></label>
@@ -298,10 +302,12 @@
           <div class="tools">{#if projectOffset>0}<button class="btn" onclick={()=>openProject(sharedProject,projectOffset-100)}>Previous</button>{/if}{#if projectResult.truncated}<button class="btn" onclick={()=>openProject(sharedProject,projectOffset+100)}>Next</button>{/if}</div>
         {:else}<p class="tools">No rows are shared with this project yet.</p>{/if}
       {:else}<p class="tools" role="status">Loading project</p>{/if}
+    {:else if active && querying && current}
+      <SqlPanel table={current} close={()=>querying=false} />
     {:else if active}
       {#if only}<div class="tools"><span class="lbl">Showing one linked row</span><button class="btn" onclick={()=>{only='';address();}}>Show all</button></div>{/if}
       <div class="bar" class:open={tools} id="table-tools">
-        <div class="fchips"><b class="wide">Filters</b><button class="btn wide" title="Raw SQL is not enabled" disabled>Edit SQL</button>
+        <div class="fchips"><b class="wide">Filters</b><button class="btn wide" onclick={()=>querying=true}>Edit SQL</button>
           <button class="fchip add" onclick={()=>viewing=filters.length} disabled={filters.length>=8}>+ Filter</button>
           <button class="fchip" aria-label={`Sort by ${columnName(sortBy)}`} onclick={()=>viewing='sort'}><span aria-hidden="true">{descending ? '↓' : '↑'}</span><span class="name">{columnName(sortBy)}</span></button>
           {#each filters as f, i}

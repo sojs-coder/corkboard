@@ -134,7 +134,7 @@ async function showStructured(account: string, cells: Cell[]) {
 type Column = {id:string;label:string;slug:string;feed:boolean;type:Kind;options:string[];fixed:boolean;typeFixed:boolean};
 // Imported columns the app owns: editing them here would break files, types or sync.
 const APP_COLUMNS = ['kind','file_id','file_name','people','source'];
-async function tableColumns(db: Pick<PoolClient,'query'>, account: string, table: string): Promise<Column[]> {
+export async function tableColumns(db: Pick<PoolClient,'query'>, account: string, table: string): Promise<Column[]> {
   const {rows} = await db.query<{id:string;label:string;slug:string;position:number;tslug:string;type:string|null;options:string[]|null;legacy:string|null;choices:unknown;source:string|null;field:string|null}>(
     `select c.id,c.label,c.slug,c.position,t.slug as tslug,ct.type,ct.options,lc.type as legacy,to_jsonb(lc.options) as choices,f.source,f.config->>'field' as field
      from cork_tables.all_columns c join cork_tables.tables t on t.id=c.table_id
@@ -157,7 +157,10 @@ const asDate = (e: string) => String.raw`case when ${e} ~ '^\d{4}-\d{2}-\d{2}' t
 const asChecked = (e: string) => `coalesce(lower(btrim(${e})) in ('true','yes','1'),false)`;
 /** Tables where "All projects" also lists rows shared by other members. Custom tables stay the owner's. */
 const SHARED_TABLES = ['people','items','tasks','quick_notes'];
-export async function readGrid(account: string, input: z.infer<typeof queryGrid>) {
+/** A page holds 200 rows. The SQL editor passes `bulk` to read a whole table: no attachment or source details,
+ *  and the database itself stops handing rows over past `bytes`. No request can set it. */
+export async function readGrid(account: string, input: z.infer<typeof queryGrid>, bulk?: {rows:number; bytes:number}) {
+  const limit = bulk ? Math.trunc(bulk.rows) : 200;
   const db = pool();
   await ensureFeedTables();
   const table = (await db.query<{slug:string}>('select slug from cork_tables.tables where id=$1 and account_id=$2',[input.table,account])).rows[0];
@@ -228,26 +231,41 @@ export async function readGrid(account: string, input: z.infer<typeof queryGrid>
       : `select v.row_id, jsonb_object_agg(v.column_id,v.value) as j from base b join ${CELLS} v on v.row_id=b.id group by v.row_id`;
     if (input.row) where = `${where} and r.id=${bind(input.row)}`;
     const offsetBound = `${bind(String(input.offset))}::integer`;
-    const {rows} = await client.query<{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:TableLink[],imported:boolean,own:boolean,source:RowSource|null}>(`
+    const SOURCE = `case when a.id is null then null else jsonb_strip_nulls(jsonb_build_object('family',a.family,'id',a.source_id,
+        'board',case when a.family='item' then a.scope else a.payload->>'board_id' end,
+        'kind',a.payload->>'kind','fileId',a.payload->>'fileId','fileName',a.payload->>'fileName',
+        'github',a.payload->'github','attachments',a.payload->'attachments')) end`;
+    const list = `
       with ${columnMap}
       base as materialized (select r.id,r.account_id from cork_tables.rows r where ${where}),
       x as materialized (${gathered})
       select r.id,r.name,(a.id is not null) as imported, (r.account_id=$2) as own,
-      case when a.id is null then null else jsonb_strip_nulls(jsonb_build_object('family',a.family,'id',a.source_id,
-        'board',case when a.family='item' then a.scope else a.payload->>'board_id' end,
-        'kind',a.payload->>'kind','fileId',a.payload->>'fileId','fileName',a.payload->>'fileName',
-        'github',a.payload->'github','attachments',a.payload->'attachments')) end as source,
+      ${bulk ? 'null' : SOURCE} as source,
       coalesce(x.j,'{}'::jsonb) as cells,
       coalesce((select jsonb_agg(jsonb_build_object('id', p.id, 'name', p.name)) from cork_tables.project_rows pr join cork_tables.projects p on p.id=pr.project_id join cork_tables.project_members pm on pm.project_id=p.id and pm.account_id=$2 where pr.row_id=r.id),'[]'::jsonb) as projects,
-      coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id) from cork_tables.all_links l join cork_tables.rows t on t.id=l.to_row where l.from_row=r.id and (t.account_id=$2 or l.source_kind in ('task','board')) and ${rowVisible('t','$2')}),'[]'::jsonb) as links
+      coalesce((select jsonb_agg(jsonb_build_object('id',l.id,'row',t.id,'name',t.name,'color',l.color) order by l.id) from cork_tables.all_links l join cork_tables.rows t on t.id=l.to_row where l.from_row=r.id and (t.account_id=$2 or l.source_kind in ('task','board')) and ${rowVisible('t','$2')}),'[]'::jsonb) as links${bulk ? `, row_number() over (order by ${order}, r.id) as n` : ''}
       from base b join cork_tables.rows r on r.id=b.id left join cork_tables.legacy_rows a on a.id=r.id
         left join x on x.row_id=r.id
-      ${sql.length ? `where ${sql.join(' and ')}` : ''}
-      order by ${order}, r.id limit 201 offset ${offsetBound}`,params);
-    const shown = rows.slice(0,200) as ((typeof rows)[number] & {locked?:string[]})[];
+      ${sql.length ? `where ${sql.join(' and ')}` : ''}`;
+    // Sizes are measured in the database, so rows past the budget never reach this process. The first
+    // row over it comes back empty, as the sign that there was more.
+    const page = bulk ? `with listed as (${list}),
+      sized as (select l.*, octet_length(l.name)+octet_length(l.cells::text)+octet_length(l.projects::text)+octet_length(l.links::text)+100 as bytes from listed l),
+      summed as (select s.*, sum(bytes) over (order by n) as total from sized s)
+      select id, imported, own, source, total > ${Math.trunc(bulk.bytes)} as over, bytes::int as bytes,
+        case when total > ${Math.trunc(bulk.bytes)} then '' else name end as name,
+        case when total > ${Math.trunc(bulk.bytes)} then '{}'::jsonb else cells end as cells,
+        case when total > ${Math.trunc(bulk.bytes)} then '[]'::jsonb else projects end as projects,
+        case when total > ${Math.trunc(bulk.bytes)} then '[]'::jsonb else links end as links
+      from summed where total - bytes <= ${Math.trunc(bulk.bytes)} order by n limit ${limit+1} offset ${offsetBound}`
+      : `${list}
+      order by ${order}, r.id limit ${limit+1} offset ${offsetBound}`;
+    const {rows} = await client.query<{id:string,name:string,cells:Record<string,string>,projects:{id:string,name:string}[],links:TableLink[],imported:boolean,own:boolean,source:RowSource|null,over?:boolean,bytes?:number}>(page,params);
+    const over = rows.some(r=>r.over);
+    const shown = rows.filter(r=>!r.over).slice(0,limit) as ((typeof rows)[number] & {locked?:string[]})[];
     await showStructured(account, shown.flatMap(r=>columns.flatMap(c=>r.cells[c.id] ? [{fixed:r.imported && c.fixed,many:!!COLUMN_KINDS[c.type].many,value:r.cells[c.id],
       set:(t:string)=>{r.cells[c.id]=t; (r.locked??=[]).push(c.id);}}] : [])));
-    return {columns, rows:shown, truncated:rows.length>200};
+    return {columns, rows:shown, truncated:over || rows.length>limit, bytes:shown.reduce((n,r)=>n+(r.bytes??0),0)};
   } finally {
     try { await client.query('rollback'); client.release(); } catch { client.release(true); }
   }
