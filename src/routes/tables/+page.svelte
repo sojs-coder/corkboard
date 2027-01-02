@@ -13,6 +13,7 @@
   import CellDialog from '#lib/components/CellDialog.svelte';
   import ColumnDialog from '#lib/components/ColumnDialog.svelte';
   import { COLUMN_KINDS, KIND_IDS, OP_LABELS, type Kind, type Op } from '#lib/columnTypes';
+  import { fileHref, short } from '#lib/components/cells/meta';
   import ViewDialog from '#lib/components/ViewDialog.svelte';
   import type { PageProps } from './$types';
   let {data}: PageProps = $props();
@@ -77,6 +78,14 @@
       if (generation===targetSeq) targets=rows;
     } catch (e) { if (generation===targetSeq) linkError=(e as Error).message; }
   }
+  /** An item's file is stored as an id and a name; show the two as one File column. */
+  const oneFile = (g:Grid):Grid => ({...g, columns:g.columns.filter(c=>c.slug!=='file_id').map(c=>c.slug==='file_name' ? {...c,label:'File',typeFixed:true} : c)});
+  type SharedRow = ProjectResult['rows'][number];
+  const sharedFile = (r:SharedRow) => {
+    const of = (label:string) => r.imported ? r.fields.find(f=>f.label===label)?.value : undefined;
+    const fileId = of('File ID');
+    return fileId ? {name:of('File name') || 'File',boardId:sharedProject,fileId} : undefined;
+  };
   const blank = ():Filter => ({column:'name',op:'contains',value:''});
   // ?table= and ?project= are the address of a view.
   let scope = $state(''), pins = $state(false), opened = $state<string>(), picked = $state<string[]>([]), keep = $state(''), only = $state(''), filePicker = $state<HTMLInputElement>();
@@ -164,7 +173,7 @@
     const seqNow = ++seq;
     try {
       const fresh = await send('POST','/api/tables-draft',{query:{table:active, filters, sortBy, descending, offset:pageOffset, project:scope || undefined, pins, row:only || undefined}}) as Grid;
-      if (seqNow === seq) grid = fresh;
+      if (seqNow === seq) grid = current==='items' ? oneFile(fresh) : fresh;
     } catch (e) { if (seqNow === seq) error = (e as Error).message; }
   }
   $effect(() => { if (active) void refresh(); });
@@ -221,6 +230,9 @@
     if (await change(fields)) begin(null);
   }
 </script>
+{#snippet fileChip(f:{name:string;boardId:string;fileId:string})}
+  <a class="sh-chip" href={fileHref(f)} title={f.name} target="_blank" rel="noopener noreferrer">⎙ {short(f.name,28)}</a>
+{/snippet}
 {#snippet mobileBar()}
   <h1 class="mtitle">{title}</h1>
   {#if data.writable}<button class="mbtn" onclick={()=>begin('note')}>+ Note</button>{:else}<span class="lbl">Read-only</span>{/if}
@@ -294,8 +306,9 @@
       {:else if projectResult}
         {#if projectResult.rows.length}
           <div class="sheet"><table class="sh shared"><thead><tr><th>Name</th><th>Fields</th></tr></thead>
-          <tbody>{#each projectResult.rows as r (r.id)}<tr><td>{r.name}</td><td>
-            {#each r.fields as f}<div class="shared-field"><b>{f.label}</b>: {f.value}</div>{/each}
+          <tbody>{#each projectResult.rows as r (r.id)}{@const file=sharedFile(r)}<tr><td>{r.name}</td><td>
+            {#if file}<div class="shared-field"><b>File</b>: {@render fileChip(file)}</div>{/if}
+            {#each r.fields.filter(f=>!file || (f.label!=='File ID' && f.label!=='File name')) as f}<div class="shared-field"><b>{f.label}</b>: {f.value}</div>{/each}
             {#each r.links as l (l.id)}<div class="linked-row">Linked to {l.name}{l.color ? ` (${l.color})` : ''}</div>{/each}
             {#if r.imported}<button class="btn" onclick={()=>inspectOriginal(r.id)}>Original and attachments</button>{/if}
           </td></tr>{/each}</tbody></table></div>
@@ -327,7 +340,7 @@
           <tbody>{#each grid.rows as r (r.id)}<tr>
             <td class="namecell"><span class="nameline">{#if current==='people' && data.writable}<input type="checkbox" aria-label={`Select ${r.name}`} value={r.name} bind:group={picked} />{/if}<input aria-label="Name" size={Math.min(24,Math.max(3,r.name.length))} readonly={!data.writable} value={r.name} onchange={(e)=>change({op:'rename',row:r.id,name:e.currentTarget.value})} /><button class="btn" aria-label={`Open ${r.name}`} title="Open" onclick={()=>opened=r.id}>{r.source?.fileId ? '⎙' : '⤢'}</button></span></td>
             {#each grid.columns as c (c.id)}{@const locked=!data.writable || c.feed || (r.imported && c.fixed) || !!r.locked?.includes(c.id)}
-              <td><TableCell column={c} value={r.cells[c.id] ?? ''} readonly={locked} save={(value)=>change({op:'cell',row:r.id,column:c.id,value})} open={()=>{if (data.writable && r.source?.family==='task' && (c.slug==='people' || (c.fixed && c.slug.startsWith('legacy_')))) opened=r.id; else editing={row:r.id,name:r.name,column:c,value:r.cells[c.id] ?? '',readonly:locked};}} /></td>{/each}
+              <td>{#if current==='items' && c.slug==='file_name' && r.source?.board && r.source.fileId}{@render fileChip({name:r.source.fileName || 'File',boardId:r.source.board,fileId:r.source.fileId})}{:else}<TableCell column={c} value={r.cells[c.id] ?? ''} readonly={locked} save={(value)=>change({op:'cell',row:r.id,column:c.id,value})} open={()=>{if (data.writable && r.source?.family==='task' && (c.slug==='people' || (c.fixed && c.slug.startsWith('legacy_')))) opened=r.id; else editing={row:r.id,name:r.name,column:c,value:r.cells[c.id] ?? '',readonly:locked};}} />{/if}</td>{/each}
             <td>{#each r.projects as p (p.id)}<div>{p.name} {#if data.writable && !r.imported}<button class="btn" disabled={busy} aria-label={`Remove from ${p.name}`} onclick={()=>change({op:'unshare',row:r.id,project:p.id})}>×</button>{/if}</div>{/each}
               {#if data.writable && !r.imported}{#if projectRow === r.id}
                 <form onsubmit={async(e)=>{e.preventDefault();if(await change({op:'project',row:r.id,project})) projectRow='';}}>
